@@ -25,9 +25,10 @@ Honest summary of what is proven and what is not:
   object tracking, event creation, snapshots, continuous segmented recording,
   clip extraction with pre/post capture, the HTTP/WebSocket API, MJPEG live
   view, the web UI, and graceful degradation when the model or broker is
-  absent. 54 unit tests pass, and the full pipeline was run end to end against
-  a test camera: 97 events across person, car and bus, every one with a
-  snapshot, and 61 event clips of which none was unplayable or truncated.
+  absent. 63 unit tests pass, and the full pipeline was run end to end against
+  a test camera: 76 events across person, car and bus, every one with a
+  snapshot, and every event that had ended had a playable clip — 72 of 72,
+  none empty, truncated or under a second.
 - **Implemented, not verified against real hardware**: the RTSP vendor presets
   (written from the documented URL schemes, but not tested against a physical
   camera of each brand), the Home Assistant MQTT bridge (no broker was
@@ -216,6 +217,12 @@ override individual keys. The settings that actually matter:
 | `record.retainDays` | How long all footage is kept. |
 | `record.retainEventDays` | How long footage overlapping an event is kept. |
 | `record.preCapture` | Seconds before an event to include in its clip. Why a clip shows someone walking up, not just standing there. |
+
+A clip opens at the start of the segment holding its pre-capture window rather
+than at the exact second, so `preCapture` is a floor and you will usually get
+more. Stream copy can only begin on a keyframe, and the segment files carry one
+at their start and nowhere else; cutting closer would mean re-encoding, which
+Magpie does not do. Expect up to one segment of extra lead-in.
 
 Zones and masks use normalised 0..1 coordinates, so they survive a resolution
 change. Draw them in the **Zones** tab and they are written back to

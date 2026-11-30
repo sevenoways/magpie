@@ -319,16 +319,16 @@ export class CameraWorker extends EventEmitter {
 
   private async finaliseClip(event: DetectionEvent): Promise<void> {
     if (!this.recorder) return;
-    // Wait out the post-capture window so the footage after the event has
-    // actually been written to a segment before we try to read it.
-    const waitMs = (this.opts.record.postCapture + this.opts.record.segmentSeconds) * 1000;
-    await delay(waitMs);
-    if (this.stopped) return;
     try {
-      const clip = await this.recorder.extractClip({
+      // The recorder does the waiting, because only it can tell when the
+      // segment holding the event's last seconds has actually been closed.
+      // Sleeping for segmentSeconds here was the old approach and it did not
+      // work: the configured length is not the real one.
+      const clip = await this.recorder.extractClipWhenReady({
         eventId: event.id,
         from: event.startedAt,
         to: event.endedAt ?? Date.now(),
+        cancelled: () => this.stopped,
       });
       if (clip) this.emit('clip', { eventId: event.id, cameraId: this.id, path: clip });
     } catch (err) {
@@ -408,6 +408,3 @@ export function redact(url: string): string {
   return url.replace(/\/\/[^/@]*@/, '//***:***@');
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

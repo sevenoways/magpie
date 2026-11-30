@@ -239,7 +239,8 @@ existing rule would have caught it.
 
 Turning detection on for the first time found three more, all in the same
 place and all of the same shape — code that trusted a value it should have
-measured:
+measured. Going after the limitation they left behind found three more of
+exactly that shape, which is the honest summary of this whole area:
 
 4. **Clip extraction fed ffmpeg the segment still being recorded.** An mp4 has
    no `moov` atom until it is closed, so the concat demuxer read nothing,
@@ -261,9 +262,44 @@ measured:
    offering a clip that will not play is worse than one admitting there is no
    clip.
 
-The honest limitation left: when an event's footage is still inside the open
-segment, there is no clip rather than a late one. Deferring extraction until
-that segment closes is the real fix and is on the roadmap.
+Closing the gap those left — "no clip rather than a late one" — turned out to
+mean three more fixes, because each one only exposed the next. The result is
+that clip coverage went from 38 of 65 events to 72 of 72.
+
+7. **Waiting for `segmentSeconds` and then cutting did not work**, for the
+   reason bug 5 describes: the configured length is not the real one, so the
+   sleep expired with the footage still unreadable. Extraction now polls for
+   the thing that actually matters — a later segment appearing, which is proof
+   the one before it was closed — and only then cuts. `clipReadiness`
+   distinguishes *pending* (waiting will fix it) from *absent* (it will not),
+   so a window with no footage fails immediately rather than after a timeout.
+   Deliberately, the open segment's `endsAt` is ignored while deciding this: it
+   is a guess that undershoots, and trusting it is what made extraction give up
+   early.
+8. **"A later segment exists" is not proof that this one is readable.** ffmpeg
+   writes `moov` last, so a segment it was *killed* partway through is
+   unreadable forever — and every crash and every restart leaves exactly one.
+   A single one of them at the head of a concat list makes the demuxer yield
+   nothing, so it emptied clips that had seven good segments behind it.
+   `mp4IsComplete` walks the box chain, by seeking rather than buffering
+   because `moov` is at the end of the file, and the covering segments are
+   filtered through it. The verdict is cached: a file missing `moov` will never
+   grow one.
+9. **Stream copy cannot start in the middle of a GOP.** The segments carry
+   exactly one keyframe, at their start, because that is where the muxer cut
+   them — so `-ss 1.744` left no keyframe inside the window and ffmpeg wrote
+   an empty file while exiting 0. Before or after `-i` made no difference; the
+   frame being asked for does not exist in a copyable form. So the clip now
+   starts at the segment boundary and runs to the window's end. The cost is up
+   to one segment of extra lead-in, measured at a median of 9.6s — more
+   pre-capture than requested, which is the harmless direction to err in, and
+   the only alternative is re-encoding.
+
+Two smaller things fell out of the same work. A segment is announced to the
+store only once it is closed and readable, so the segments table no longer
+records the configured duration and the size the file happened to have while
+still growing — both were always wrong. And an event still waiting on an open
+segment now gets its clip a minute later instead of never.
 
 ### Plugins are told where Magpie is installed
 
@@ -289,7 +325,7 @@ and data location are different facts, so the host states both.
 
 ## Testing
 
-54 unit tests cover the logic where correctness is subtle and testable without
+63 unit tests cover the logic where correctness is subtle and testable without
 hardware: polygon containment, IOU, frame reassembly across arbitrary chunk
 boundaries, motion detection including masks, tracker lifecycle and its
 negative cases, YOLO letterboxing and output decoding, NMS, segment name

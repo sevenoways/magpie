@@ -142,14 +142,17 @@ export class CameraManager {
         path: segment.path,
         cameraId: camera.id,
         startedAt: segment.startedAt,
-        duration: resolveCameraConfig(config, camera).record.segmentSeconds,
+        // Measured, not configured. The segment muxer cuts on keyframes, so
+        // the configured length this used to record was routinely several
+        // times short of the footage the file actually holds.
+        duration: (segment.endsAt - segment.startedAt) / 1000,
         size: segment.size,
       });
       bus.emit('recording.segment', {
         cameraId: camera.id,
         path: segment.path,
         startedAt: segment.startedAt,
-        duration: resolveCameraConfig(config, camera).record.segmentSeconds,
+        duration: (segment.endsAt - segment.startedAt) / 1000,
       });
     });
   }

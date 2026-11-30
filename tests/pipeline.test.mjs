@@ -13,6 +13,9 @@ import {
   mp4HasSamples,
   withSegmentBounds,
   mp4DurationSeconds,
+  clipReadiness,
+  clipWaitMs,
+  mp4IsComplete,
 } from '../packages/pipeline/dist/recorder.js';
 import { isFileSource, detectStreamArgs } from '../packages/pipeline/dist/ffmpeg.js';
 import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx/dist/yolo.js';
@@ -762,6 +765,135 @@ test('mp4DurationSeconds returns null rather than throwing on junk', async () =>
     const junk = path.join(dir, 'junk.mp4');
     await fsp.writeFile(junk, Buffer.alloc(40));
     assert.equal(await mp4DurationSeconds(junk), null);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// --- clip readiness --------------------------------------------------------
+//
+// The question these answer is "can this event's footage be read yet?", and
+// getting it wrong is what produced empty clips: the old code slept for the
+// configured segment length and then cut regardless.
+
+/** Segments laid out back to back, the last one left open as ffmpeg leaves it. */
+function segmentsFrom(startedAt, count, lengthMs) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const begins = startedAt + i * lengthMs;
+    out.push({
+      path: `seg${i}.mp4`,
+      startedAt: begins,
+      size: 1_000_000,
+      endsAt: begins + lengthMs,
+      finalised: i < count - 1,
+    });
+  }
+  return out;
+}
+
+test('clipReadiness waits while the window ends inside the open segment', () => {
+  const t0 = 1_700_000_000_000;
+  const segs = segmentsFrom(t0, 3, 10_000);
+  // Window ends at t0+25s, which is inside the third (open) segment.
+  assert.equal(clipReadiness(segs, t0 + 21_000, t0 + 25_000), 'pending');
+});
+
+test('clipReadiness is ready once the window falls entirely in closed segments', () => {
+  const t0 = 1_700_000_000_000;
+  const segs = segmentsFrom(t0, 3, 10_000);
+  assert.equal(clipReadiness(segs, t0 + 2_000, t0 + 15_000), 'ready');
+});
+
+test('clipReadiness ignores the open segment guessed end, which undershoots', () => {
+  const t0 = 1_700_000_000_000;
+  const segs = segmentsFrom(t0, 2, 10_000);
+  // The open segment's endsAt is a guess of t0+20s, but it is still growing and
+  // in practice runs far longer. A window past that guess is pending, not
+  // absent: this is exactly the case that used to cut an empty clip.
+  assert.equal(clipReadiness(segs, t0 + 25_000, t0 + 30_000), 'pending');
+});
+
+test('clipReadiness reports absent when nothing was recorded for the window', () => {
+  const t0 = 1_700_000_000_000;
+  const segs = segmentsFrom(t0, 3, 10_000);
+  // Entirely before recording began, and the open segment starts after it, so
+  // waiting cannot help.
+  assert.equal(clipReadiness(segs, t0 - 60_000, t0 - 30_000), 'absent');
+});
+
+test('clipReadiness treats a zero-length segment as no footage', () => {
+  const t0 = 1_700_000_000_000;
+  const segs = segmentsFrom(t0, 2, 10_000);
+  segs[0].size = 0; // What a kill mid-write leaves behind.
+  assert.equal(clipReadiness([segs[0]], t0 + 1_000, t0 + 5_000), 'absent');
+});
+
+test('clipReadiness reports absent with nothing on disk at all', () => {
+  assert.equal(clipReadiness([], 0, 1_000), 'absent');
+});
+
+test('clipWaitMs scales with the segment length but stays inside sane bounds', () => {
+  assert.equal(clipWaitMs(5), 60_000); // Floor: 40s would be too eager.
+  assert.equal(clipWaitMs(30), 240_000);
+  assert.equal(clipWaitMs(600), 600_000); // Ceiling.
+});
+
+// --- truncated segments ----------------------------------------------------
+//
+// ffmpeg writes the moov atom last, so a segment it was killed partway through
+// is unreadable forever even though a later segment exists to vouch that this
+// one was "closed". One of these at the head of a concat list makes the
+// demuxer yield nothing, which is how clips with seven good segments behind
+// them came out empty.
+
+/** A minimal mp4 of the shape ffmpeg writes a segment: ftyp, then the media,
+ *  then moov at the very end. Enough for the box walk, which is all
+ *  mp4IsComplete reads — no ffmpeg needed. */
+function fakeSegment(mdatBytes = 4096) {
+  const box = (type, payload) => {
+    const b = Buffer.alloc(8 + payload);
+    b.writeUInt32BE(8 + payload, 0);
+    b.write(type, 4, 'latin1');
+    return b;
+  };
+  return Buffer.concat([box('ftyp', 24), box('mdat', mdatBytes), box('moov', 512)]);
+}
+
+test('mp4IsComplete accepts a whole mp4 and rejects one cut off mid-write', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-trunc-'));
+  try {
+    const whole = path.join(dir, 'whole.mp4');
+    await fsp.writeFile(whole, fakeSegment());
+    assert.equal(await mp4IsComplete(whole), true);
+
+    // Chop the tail off, which is what a kill mid-write leaves behind: moov
+    // never got written and the last box claims more bytes than exist.
+    const bytes = fakeSegment();
+    const cut = path.join(dir, 'cut.mp4');
+    await fsp.writeFile(cut, bytes.subarray(0, 2048));
+    assert.equal(await mp4IsComplete(cut), false);
+
+    // It still carries samples, which is why checking mdat alone did not
+    // catch this one.
+    assert.equal(await mp4HasSamples(cut), true);
+
+    // A file whose boxes are intact but which has no moov is equally dead.
+    const noMoov = path.join(dir, 'nomoov.mp4');
+    await fsp.writeFile(noMoov, bytes.subarray(0, 8 + 24 + 8 + 4096));
+    assert.equal(await mp4IsComplete(noMoov), false);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('mp4IsComplete rejects junk and a missing file without throwing', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-trunc2-'));
+  try {
+    const junk = path.join(dir, 'junk.mp4');
+    await fsp.writeFile(junk, Buffer.alloc(4096, 7));
+    assert.equal(await mp4IsComplete(junk), false);
+    assert.equal(await mp4IsComplete(path.join(dir, 'nope.mp4')), false);
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }

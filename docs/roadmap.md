@@ -21,10 +21,13 @@ exposed at `/api/cameras/:id/segments`, but nothing in the UI consumes them.
 Continuous scrubbing with event markers is the one thing an NVR is expected to
 have that Magpie currently does not.
 
-**Defer clip extraction until the covering segment is closed.** Today an event
-whose footage is still inside the segment ffmpeg has open gets no clip, because
-an unclosed mp4 cannot be read. Extraction should be retried once that segment
-is finalised instead of declining. This is the last known gap in event clips.
+**Frame-exact clip starts.** A clip opens at the boundary of the segment that
+contains its pre-capture window, not at the exact requested moment, because
+stream copy can only begin on a keyframe and the segment muxer cut these files
+precisely at the keyframes. Measured on the test stream, that means up to 17s
+of extra lead-in. Trimming closer means re-encoding the first GOP and
+concatenating it with the copied remainder — real work, and in exchange for a
+few seconds of a clip that is already longer than asked for.
 
 ## Worth doing
 

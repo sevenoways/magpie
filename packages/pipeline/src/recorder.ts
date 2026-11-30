@@ -64,6 +64,9 @@ export class Recorder {
   private readonly segmentDir: string;
   private readonly clipDir: string;
   private seen = new Set<string>();
+  /** Per-segment verdict from mp4IsComplete. A closed segment never changes,
+   *  so one check per file is enough for the life of the process. */
+  private usable = new Map<string, boolean>();
   private scanTimer?: NodeJS.Timeout;
 
   constructor(private readonly opts: RecorderOptions) {
@@ -117,10 +120,17 @@ export class Recorder {
   private async scanForNew(): Promise<void> {
     try {
       for (const seg of await this.listSegments()) {
+        // Only announce a segment once ffmpeg has closed it. Announcing the
+        // open one would hand consumers a file that cannot be read and a
+        // size and duration that are both still growing — the segment store
+        // used to record the configured length and the size at first sight,
+        // neither of which was ever the truth.
+        if (!seg.finalised) continue;
         if (this.seen.has(seg.path)) continue;
         this.seen.add(seg.path);
-        // Skip the segment currently being written: it is the newest and still
-        // growing, and handing a partial file to a consumer would fail.
+        // Nor announce one ffmpeg was killed partway through: it is indexed
+        // as footage and offered for playback, and it cannot be played.
+        if (!(await this.isUsable(seg))) continue;
         this.opts.onSegment?.(seg);
       }
     } catch (err) {
@@ -177,6 +187,7 @@ export class Recorder {
       try {
         await unlink(seg.path);
         this.seen.delete(seg.path);
+        this.usable.delete(seg.path);
         deleted++;
       } catch (err) {
         this.opts.log.warn(`[rec:${this.opts.cameraId}] could not delete ${seg.path}: ${(err as Error).message}`);
@@ -189,7 +200,66 @@ export class Recorder {
   }
 
   /**
+   * Wait until an event's footage is readable, then cut the clip.
+   *
+   * This is the entry point callers should use. A clip cannot be cut the
+   * moment an event ends: the footage covering its final seconds is inside the
+   * segment ffmpeg still has open, and an mp4 being written has no moov atom,
+   * so it cannot be read at all.
+   *
+   * The obvious workaround — sleep for `segmentSeconds` and then cut — is
+   * wrong, because the configured segment length is a request rather than a
+   * promise. The muxer can only cut on a keyframe, so a 5s setting produced
+   * 16.7s segments on the stream measured here, and the sleep expired with the
+   * footage still unreadable. What follows instead waits for the thing that
+   * actually matters: a later segment appearing, which is proof the one before
+   * it was closed.
+   */
+  async extractClipWhenReady(opts: {
+    eventId: string;
+    from: number;
+    to: number;
+    /** Lets the caller abandon the wait on shutdown. */
+    cancelled?: () => boolean;
+  }): Promise<string | null> {
+    const { preCapture, postCapture, segmentSeconds } = this.opts.config;
+    const from = opts.from - preCapture * 1000;
+    const to = opts.to + postCapture * 1000;
+    const deadline = Date.now() + clipWaitMs(segmentSeconds);
+
+    for (;;) {
+      if (opts.cancelled?.()) return null;
+      const state = clipReadiness(await this.listSegments(), from, to);
+      if (state === 'ready') break;
+      if (state === 'absent') {
+        this.opts.log.warn(
+          `[rec:${this.opts.cameraId}] no clip for event ${opts.eventId}: ` +
+            'no recorded segment covers that time',
+        );
+        return null;
+      }
+      if (Date.now() >= deadline) {
+        // Recording has probably stopped, so the segment will never close.
+        // Cut what is there anyway; extractClip validates the result and
+        // throws it away if it is empty or under a second.
+        this.opts.log.warn(
+          `[rec:${this.opts.cameraId}] event ${opts.eventId}: gave up waiting for the open ` +
+            'segment to close; cutting from what has been written',
+        );
+        break;
+      }
+      await delay(CLIP_POLL_MS);
+    }
+
+    if (opts.cancelled?.()) return null;
+    return this.extractClip(opts);
+  }
+
+  /**
    * Build a single mp4 for an event by concatenating the segments it spans.
+   *
+   * One attempt, with no waiting: prefer `extractClipWhenReady` unless you
+   * have already established that the footage is readable.
    *
    * Pre- and post-capture are applied here, which is the whole point: by the
    * time a detector is confident there is a person in frame, the interesting
@@ -207,9 +277,25 @@ export class Recorder {
     const to = opts.to + postCapture * 1000;
 
     const all = await this.listSegments();
-    const segments = all.filter(
+    const covering = all.filter(
       (seg) => seg.finalised && seg.size > 0 && seg.startedAt <= to && seg.endsAt >= from,
     );
+    // Drop the ones ffmpeg never finished writing. Checking here rather than
+    // in listSegments keeps it to the few segments a clip needs instead of
+    // every segment on disk, and the verdict is cached because a file that is
+    // missing its moov atom will never grow one.
+    const segments: Segment[] = [];
+    for (const seg of covering) {
+      if (!(await this.isUsable(seg))) continue;
+      segments.push(seg);
+    }
+    if (segments.length < covering.length) {
+      this.opts.log.warn(
+        `[rec:${this.opts.cameraId}] event ${opts.eventId}: skipped ` +
+          `${covering.length - segments.length} segment(s) ffmpeg never finished writing; ` +
+          'the clip will be short by that much',
+      );
+    }
     if (!segments.length) {
       // Distinguish the two reasons, because they call for different actions:
       // nothing recorded at all is a configuration problem, whereas the
@@ -217,9 +303,11 @@ export class Recorder {
       const pending = all.some((seg) => !seg.finalised && seg.startedAt <= to && seg.endsAt >= from);
       this.opts.log.warn(
         `[rec:${this.opts.cameraId}] no clip for event ${opts.eventId}: ` +
-          (pending
-            ? 'the footage is still in the segment ffmpeg has open'
-            : 'no recorded segment covers that time'),
+          (covering.length
+            ? 'the only segments covering it were never finished by ffmpeg'
+            : pending
+              ? 'the footage is still in the segment ffmpeg has open'
+              : 'no recorded segment covers that time'),
       );
       return null;
     }
@@ -244,11 +332,23 @@ export class Recorder {
       .join('\n');
     await writeFile(listPath, `${list}\n`, 'utf8');
 
-    // Offset of the requested start within the first segment, so the clip
-    // begins at the right moment rather than at a segment boundary.
+    // The clip starts at the first covering segment's boundary, not at the
+    // exact requested moment, and this is not laziness.
+    //
+    // Stream copy cannot begin anywhere but a keyframe, and the segment muxer
+    // cut these files precisely at the keyframes — measured here, a segment
+    // contains exactly one, at its start. So seeking even 1.7s in leaves no
+    // keyframe inside the window and ffmpeg writes an empty file while exiting
+    // 0. That was the cause of every remaining empty clip: `-ss` before `-i`
+    // or after it made no difference, because the frame being asked for does
+    // not exist in a form that can be copied.
+    //
+    // Cutting tighter would mean re-encoding the first GOP, which this project
+    // deliberately does not do. The cost of not doing it is a clip that opens
+    // up to one segment early — more pre-capture than asked for, which is the
+    // harmless direction to err in.
     const first = segments[0]!;
-    const skip = Math.max(0, (from - first.startedAt) / 1000);
-    const duration = Math.max(1, (to - from) / 1000);
+    const duration = Math.max(1, (to - first.startedAt) / 1000);
 
     const ok = await runToCompletion(
       this.opts.ffmpegPath,
@@ -257,7 +357,6 @@ export class Recorder {
         '-f', 'concat',
         '-safe', '0',
         '-i', listPath,
-        '-ss', skip.toFixed(3),
         '-t', duration.toFixed(3),
         '-c', 'copy',
         '-movflags', '+faststart',
@@ -290,6 +389,21 @@ export class Recorder {
     return output;
   }
 
+  /** Whether a closed segment can actually be read, remembered per file. */
+  private async isUsable(seg: Segment): Promise<boolean> {
+    const cached = this.usable.get(seg.path);
+    if (cached !== undefined) return cached;
+    const ok = await mp4IsComplete(seg.path);
+    this.usable.set(seg.path, ok);
+    if (!ok) {
+      this.opts.log.warn(
+        `[rec:${this.opts.cameraId}] ${path.basename(seg.path)} has no moov atom and cannot be ` +
+          'read; ffmpeg was killed while writing it',
+      );
+    }
+    return ok;
+  }
+
   async deleteClip(eventId: string): Promise<void> {
     await rm(path.join(this.clipDir, `${eventId}.mp4`), { force: true });
   }
@@ -303,6 +417,53 @@ export class Recorder {
  *  structure says. One frame is what you get when the window starts near the
  *  end of the last finalised segment and the rest is still being written. */
 const MIN_CLIP_SECONDS = 1;
+
+/** How often to re-check whether the segment holding an event's tail has been
+ *  closed. Cheap — a readdir and a stat per segment — so often enough that a
+ *  clip appears promptly, not so often that it is noise. */
+const CLIP_POLL_MS = 2_000;
+
+/**
+ * How long to wait for an open segment to close before cutting anyway.
+ *
+ * A generous multiple of the configured length, because the real length is
+ * some unknown multiple of it — whatever the keyframe interval forces. The
+ * floor keeps short settings from giving up before the first segment has even
+ * had a chance to close; the ceiling stops a pathological setting from leaving
+ * a clip pending for an hour.
+ */
+export function clipWaitMs(segmentSeconds: number): number {
+  return Math.min(600_000, Math.max(60_000, segmentSeconds * 1000 * 8));
+}
+
+/**
+ * Can the footage for this window be read yet?
+ *
+ * - `ready`: every segment the window needs is closed on disk.
+ * - `pending`: part of the window is inside the segment ffmpeg has open, so
+ *   waiting will fix it.
+ * - `absent`: nothing was recorded for that time, so waiting will not.
+ *
+ * The open segment's `endsAt` is a guess and is deliberately ignored here: it
+ * is still growing, so for readiness purposes it extends to now. If it started
+ * before the window ends, the window's tail is inside it.
+ */
+export function clipReadiness(
+  segments: Segment[],
+  from: number,
+  to: number,
+): 'ready' | 'pending' | 'absent' {
+  const open = segments.find((seg) => !seg.finalised);
+  if (open && open.startedAt <= to) return 'pending';
+  const covering = segments.filter(
+    (seg) => seg.finalised && seg.size > 0 && seg.startedAt <= to && seg.endsAt >= from,
+  );
+  return covering.length ? 'ready' : 'absent';
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * Sort segments oldest-first and work out where each one's footage ends.
@@ -374,6 +535,58 @@ export async function mp4DurationSeconds(file: string): Promise<number | null> {
     return null;
   } catch {
     return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * Is this mp4 complete — a moov atom present, and the box chain reaching
+ * exactly the end of the file?
+ *
+ * `finalised` says a later segment exists, which is normally proof ffmpeg
+ * closed this one. It is not proof when ffmpeg was killed: the mp4 muxer
+ * writes moov last, so an interrupted segment is permanently unreadable
+ * however plausible its size looks. Every crash and every restart leaves
+ * exactly one such file, and a single one at the head of a concat list makes
+ * the demuxer yield no packets at all — which silently emptied clips that had
+ * seven perfectly good segments behind it.
+ *
+ * Walks the top-level boxes by seeking rather than buffering, because moov is
+ * at the end of a segment ffmpeg wrote without faststart, so there is no
+ * prefix of the file that settles the question.
+ */
+export async function mp4IsComplete(file: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(file, 'r');
+    const { size: fileSize } = await handle.stat();
+    const header = Buffer.alloc(16);
+    let offset = 0;
+    let sawMoov = false;
+    while (offset + 8 <= fileSize) {
+      const { bytesRead } = await handle.read(header, 0, 16, offset);
+      if (bytesRead < 8) return false;
+      const type = header.toString('latin1', 4, 8);
+      if (type === 'moov') sawMoov = true;
+      let boxSize = header.readUInt32BE(0);
+      if (boxSize === 1) {
+        // A 32-bit size of 1 means the real size is the 64-bit field that
+        // follows the type.
+        if (bytesRead < 16) return false;
+        boxSize = Number(header.readBigUInt64BE(8));
+      } else if (boxSize === 0) {
+        // Legal only for the last box, and means "to the end of the file".
+        return sawMoov;
+      }
+      if (boxSize < 8) return false;
+      offset += boxSize;
+    }
+    // Landing exactly on the end means no box claimed more bytes than exist,
+    // which is what being cut off mid-write looks like.
+    return sawMoov && offset === fileSize;
+  } catch {
+    return false;
   } finally {
     await handle?.close();
   }
