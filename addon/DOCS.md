@@ -1,0 +1,124 @@
+# Magpie NVR
+
+Magpie records your cameras, runs object detection only while something is
+moving, and keeps a clip of every detection. This add-on packages it for Home
+Assistant OS and Supervised installs.
+
+## Before you start
+
+Two things are worth knowing up front, because neither is obvious from the
+add-on store.
+
+**Add-ons need a Supervisor.** If you run Home Assistant Container or Core
+there is no add-on store on your system. Run Magpie as a plain Docker container
+instead (`docker build -f addon/Dockerfile -t magpie .`) and point its MQTT
+plugin at your broker — the Home Assistant entities arrive the same way.
+
+**Your cameras must be reachable from the add-on**, which shares the host's
+network stack through a bridge. Cameras on an isolated VLAN that Home Assistant
+cannot reach will not work here either.
+
+## Installing
+
+### From this add-on repository
+
+GitHub Actions builds both architectures on every push to main and publishes
+them to GHCR, which is what `image:` in `config.yaml` points at. Add the
+repository under **Settings → Add-ons → Add-on store → ⋮ → Repositories**, and
+Magpie appears in the store like any other add-on — pulling an image in a
+minute rather than compiling TypeScript on your Raspberry Pi for twenty.
+
+Two things have to be true for that to work: the repository must be public, and
+so must the GHCR packages. They are created private, so open each one in your
+GitHub profile under **Packages** and change its visibility once, after the
+first successful build.
+
+### Building it yourself
+
+The Supervisor builds an add-on using the add-on's own folder as the Docker
+build context, which cannot reach the source code sitting beside it in the
+repository. So pack a self-contained folder first:
+
+```
+npm install
+npm run addon:pack
+```
+
+Copy `dist-addon/magpie` into the `addons` share of your Home Assistant machine
+(`\\homeassistant\addons\` over Samba, or `/addons/` on the box itself), then
+reload the add-on store. Magpie appears under **Local add-ons**. Comment out the
+`image:` line in `config.yaml` first, or the Supervisor will pull instead of
+building what you just packed. The first build takes a while: it compiles
+TypeScript, builds the web UI and downloads the detector weights.
+
+## First start
+
+Magpie writes a starter configuration to `/addon_config/config.yaml` inside
+the container and tells you so in the log. On your Home Assistant machine that
+is `/addon_configs/local_magpie/config.yaml` — the **File editor** add-on and
+the `addon_configs` Samba share both reach it. Add your cameras and restart:
+
+```yaml
+cameras:
+  - id: front_door
+    name: Front Door
+    options:
+      main: rtsp://192.168.1.50:554/stream1
+```
+
+Put the passwords in `/addon_config/config.local.yaml` rather than in
+`config.yaml`: the two are merged, cameras matched by `id`, and keeping them
+apart means you can back up or share your real configuration without leaking
+credentials.
+
+```yaml
+cameras:
+  - id: front_door
+    options:
+      main: rtsp://user:password@192.168.1.50:554/stream1
+```
+
+## Options
+
+| Option | What it does |
+| --- | --- |
+| `data_dir` | Where footage, clips, snapshots and the database go. Defaults to `/media/magpie`, which puts clips in Home Assistant's media browser. `/share/magpie` keeps them out of it. |
+| `log_level` | `debug` when a camera will not connect — it logs the exact ffmpeg invocation. |
+
+Everything else — motion thresholds, which labels to detect, retention, zones —
+lives in `config.yaml`, because an add-on options schema cannot express a zone
+polygon or a per-camera override.
+
+## Home Assistant entities
+
+If the Mosquitto broker add-on is running, Magpie finds it through the
+Supervisor and writes its credentials into `/addon_config/config.local.yaml` on
+first start. You get a motion sensor and a detection sensor per camera by
+discovery, with no YAML in Home Assistant itself.
+
+It writes that file only once. After that it is yours, so if you move brokers,
+edit it.
+
+## What does not work yet
+
+**HomeKit pairing.** The HomeKit plugin announces itself over mDNS, which does
+not cross the add-on's network bridge. It needs `host_network: true` in
+`config.yaml`, which is a real tradeoff — host networking means port clashes
+with anything else on the machine — so it is off by default. Add it if you want
+HomeKit and accept that.
+
+**Hardware decoding.** Magpie decodes in software today. Giving the container
+`/dev/dri` would do nothing yet, so the add-on does not ask for it.
+
+**Authentication on the direct port.** Through the sidebar panel you are behind
+Home Assistant's login. The optional `8099/tcp` port is not: Magpie has no
+users or passwords of its own. Leave it closed unless you are on a network you
+trust completely.
+
+## Storage
+
+Continuous recording fills a disk. The defaults keep three days of footage and
+thirty days of anything overlapping a detection, swept hourly — but three days
+of one 1080p camera is still some tens of gigabytes, and `/media` on a Home
+Assistant Green or a Pi SD card will not take it. Point `data_dir` at network
+or USB storage if that is you.

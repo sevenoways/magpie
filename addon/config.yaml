@@ -1,0 +1,61 @@
+name: Magpie NVR
+version: "0.1.0"
+slug: magpie
+description: >-
+  Local-first NVR: motion-gated object detection, continuous recording,
+  event clips, MQTT discovery and HomeKit.
+url: https://github.com/sevenoways/magpie
+# The Supervisor pulls this instead of building, which is the only route that
+# works when this repository is added as an add-on repository: a git add-on is
+# built with the add-on folder as its Docker context, and that folder does not
+# contain the source. GitHub Actions publishes these images on every push to
+# main. Comment this line out to build locally from a packed folder instead
+# (see scripts/pack-addon.mjs).
+image: ghcr.io/sevenoways/magpie-{arch}
+# No armv7: see build.yaml.
+arch:
+  - amd64
+  - aarch64
+# The base image's s6 is the init system; Docker's would fight it.
+init: false
+startup: application
+boot: manual
+# The dashboard is served through the Supervisor, so it inherits Home
+# Assistant's authentication and needs no port of its own.
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:cctv
+panel_title: Magpie
+# Optional, and closed by default. Magpie has no authentication of its own, so
+# opening this publishes every camera to anything on your LAN.
+ports:
+  8099/tcp: null
+ports_description:
+  8099/tcp: Direct access, bypassing Home Assistant's login. Leave closed unless you need it.
+# want, not need: Magpie runs perfectly well with no broker, just without the
+# Home Assistant entities.
+services:
+  - mqtt:want
+# The long form, with the mount point spelled out: the short "addon_config:rw"
+# lands on /config, which is historically also where the Home Assistant
+# configuration was mounted, and that ambiguity is not worth inheriting.
+map:
+  # config.yaml and config.local.yaml live here. On the host this is
+  # /addon_configs/local_magpie, reachable with the File editor or Samba
+  # add-on, and it survives add-on updates.
+  - type: addon_config
+    read_only: false
+    path: /addon_config
+  # Footage. /media is the sensible default because Home Assistant's media
+  # browser can then play the clips; /share works too if you would rather keep
+  # them out of it.
+  - type: media
+    read_only: false
+  - type: share
+    read_only: false
+options:
+  data_dir: /media/magpie
+  log_level: info
+schema:
+  data_dir: str
+  log_level: list(debug|info|warn|error)

@@ -62,8 +62,35 @@ export interface StatusResponse {
   store: { events: number; segments: number; oldestEvent?: number };
 }
 
+/**
+ * Where the page itself is served from.
+ *
+ * Served straight off Magpie's own port this is "/", and nothing below it
+ * matters. Behind a Home Assistant ingress the dashboard lives at
+ * /api/hassio_ingress/<token>/ and the Supervisor strips that prefix before
+ * the request arrives, so the server still sees "/api/status" — but a client
+ * that asks for an absolute "/api/status" is asking Home Assistant itself for
+ * a route it does not have. Every URL in this file is therefore built relative
+ * to the document, which is correct in both cases and needs no configuration.
+ *
+ * The document URL is treated as a directory because the UI has no routes: a
+ * missing trailing slash would otherwise resolve every request one level too
+ * high.
+ */
+function pageBase(): URL {
+  const here = new URL(document.baseURI);
+  if (!here.pathname.endsWith('/')) here.pathname += '/';
+  return new URL('.', here);
+}
+
+/** Resolve an API path against the page base. Leading slashes are stripped so
+ *  the rest of this file can keep reading as absolute paths. */
+export function apiUrl(path: string): string {
+  return new URL(path.replace(/^[/]+/, ''), pageBase()).toString();
+}
+
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetch(apiUrl(path));
   if (!response.ok) {
     throw new Error(`${path} failed: ${response.status} ${response.statusText}`);
   }
@@ -83,7 +110,7 @@ export const api = {
     return getJson<DetectionEvent[]>(`/api/events${query ? `?${query}` : ''}`);
   },
   saveZones: async (cameraId: string, zones: Zone[]): Promise<void> => {
-    const response = await fetch(`/api/cameras/${cameraId}/zones`, {
+    const response = await fetch(apiUrl(`/api/cameras/${cameraId}/zones`), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ zones }),
@@ -93,10 +120,10 @@ export const api = {
       throw new Error(`could not save zones: ${response.status} ${detail}`);
     }
   },
-  snapshotUrl: (cameraId: string) => `/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`,
-  streamUrl: (cameraId: string, fps = 4) => `/api/cameras/${cameraId}/stream.mjpeg?fps=${fps}`,
-  eventSnapshotUrl: (eventId: string) => `/api/events/${eventId}/snapshot.jpg`,
-  eventClipUrl: (eventId: string) => `/api/events/${eventId}/clip.mp4`,
+  snapshotUrl: (cameraId: string) => apiUrl(`/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`),
+  streamUrl: (cameraId: string, fps = 4) => apiUrl(`/api/cameras/${cameraId}/stream.mjpeg?fps=${fps}`),
+  eventSnapshotUrl: (eventId: string) => apiUrl(`/api/events/${eventId}/snapshot.jpg`),
+  eventClipUrl: (eventId: string) => apiUrl(`/api/events/${eventId}/clip.mp4`),
 };
 
 /** Poll an async value on an interval, with the in-flight request cancelled on
@@ -173,8 +200,11 @@ export function useLiveFeed(): LiveState {
     let closed = false;
 
     const connect = (): void => {
-      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      socket = new WebSocket(`${protocol}//${location.host}/ws`);
+      // Relative to the page for the same reason the API calls are, and the
+      // scheme follows the page's: an ingress served over https needs wss.
+      const url = new URL(apiUrl('/ws'));
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(url);
 
       socket.onopen = () => setConnected(true);
       socket.onclose = () => {

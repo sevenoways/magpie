@@ -36,6 +36,26 @@ async function main(): Promise<void> {
   }
   for (const warning of warnings) logger.warn(`config: ${warning}`);
 
+  // Three settings can be overridden by the environment, because they are the
+  // ones a container has to decide for itself: where the footage goes, which
+  // port its supervisor expects to find us on, and how loud to be. Everything
+  // else stays in the config file, where it can be read and reviewed.
+  if (process.env.MAGPIE_DATA_DIR) config.dataDir = process.env.MAGPIE_DATA_DIR;
+  const envLevel = process.env.MAGPIE_LOG_LEVEL;
+  if (envLevel) {
+    if (envLevel === 'debug' || envLevel === 'info' || envLevel === 'warn' || envLevel === 'error') {
+      config.logLevel = envLevel;
+      logger.setLevel(envLevel);
+    } else {
+      logger.warn(`ignoring MAGPIE_LOG_LEVEL=${envLevel}: expected debug, info, warn or error`);
+    }
+  }
+  if (process.env.MAGPIE_PORT) {
+    const port = Number(process.env.MAGPIE_PORT);
+    if (Number.isInteger(port) && port > 0 && port < 65_536) config.port = port;
+    else logger.warn(`ignoring MAGPIE_PORT=${process.env.MAGPIE_PORT}: not a port number`);
+  }
+
   // Resolve dataDir relative to the repo root, not the process cwd, so the
   // server behaves the same however it was launched.
   config.dataDir = path.isAbsolute(config.dataDir)

@@ -1,0 +1,83 @@
+name: Build add-on images
+
+# Publishes one single-architecture image per architecture to GHCR, named the
+# way a Home Assistant add-on expects: magpie-amd64 and magpie-aarch64, so the
+# `image: ghcr.io/<owner>/magpie-{arch}` line in addon/config.yaml resolves.
+#
+# This is what makes the add-on installable by adding this repository as an
+# add-on repository: the Supervisor builds a git add-on with the add-on folder
+# as its Docker context, which does not contain the source, so it has to pull a
+# prebuilt image instead of building one.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            base: ghcr.io/home-assistant/amd64-base-debian:bookworm
+          - arch: aarch64
+            platform: linux/arm64
+            base: ghcr.io/home-assistant/aarch64-base-debian:bookworm
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # The packed folder is the build context: config.yaml at the top, the
+      # repository's shape underneath. Same artefact a local install uses.
+      - name: Pack the add-on
+        run: npm run addon:pack
+
+      - name: Read the add-on version
+        id: addon
+        run: |
+          version=$(node -e "const YAML=require('yaml');const fs=require('fs');console.log(YAML.parse(fs.readFileSync('addon/config.yaml','utf8')).version)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      # Only needed for the aarch64 build, and harmless for the other.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: dist-addon/magpie
+          file: dist-addon/magpie/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          build-args: |
+            BUILD_FROM=${{ matrix.base }}
+            NODE_IMAGE=node:24-bookworm-slim
+          tags: |
+            ghcr.io/${{ steps.addon.outputs.owner }}/magpie-${{ matrix.arch }}:${{ steps.addon.outputs.version }}
+            ghcr.io/${{ steps.addon.outputs.owner }}/magpie-${{ matrix.arch }}:latest
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}

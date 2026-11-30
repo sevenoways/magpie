@@ -1,0 +1,8 @@
+# Per-architecture base images. armv7 and i386 are deliberately absent: there
+# is no usable ONNX Runtime build for them, and nothing on that hardware would
+# keep up with inference anyway.
+build_from:
+  amd64: ghcr.io/home-assistant/amd64-base-debian:bookworm
+  aarch64: ghcr.io/home-assistant/aarch64-base-debian:bookworm
+args:
+  NODE_IMAGE: node:24-bookworm-slim

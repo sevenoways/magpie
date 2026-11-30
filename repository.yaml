@@ -1,0 +1,5 @@
+# Marks this repository as a Home Assistant add-on repository, so it can be
+# added under Settings -> Add-ons -> Add-on store -> Repositories.
+name: Magpie
+url: https://github.com/sevenoways/magpie
+maintainer: Magpie contributors

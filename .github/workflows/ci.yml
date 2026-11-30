@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run web:build
+
+      # Catches the add-on packaging breaking without needing a Supervisor: if
+      # the packer cannot assemble a context, no install route works.
+      - run: npm run addon:pack
+      - name: Check the packed add-on
+        run: |
+          test -f dist-addon/magpie/config.yaml
+          test -f dist-addon/magpie/Dockerfile
+          test -f dist-addon/magpie/addon/run.sh
+          test -f dist-addon/magpie/package.json

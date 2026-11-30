@@ -1,0 +1,11 @@
+# Line endings that have to be LF whatever the checkout platform does.
+#
+# run.sh is read by a shell inside a Linux container: with CRLF, the shebang
+# resolves to "/usr/bin/with-contenv bashio\r" and the add-on refuses to start
+# with an error that says nothing about line endings. The rest are here for the
+# same reason — they are consumed by tools in the image, not by Windows.
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.mjs text eol=lf

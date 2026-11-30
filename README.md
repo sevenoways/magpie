@@ -183,6 +183,45 @@ tracked label, a status diagnostic, and a JSON event topic
 one is usually what you want for automations: it lets a template act on
 "person in driveway" directly instead of correlating separate entities.
 
+## Running as a Home Assistant add-on
+
+Magpie ships as an add-on, which is the shortest path if you run Home Assistant
+OS or Supervised: the dashboard lands in the sidebar behind Home Assistant's own
+login, the broker is wired up for you, and clips show in the media browser.
+
+Add this repository under **Settings -> Add-ons -> Add-on store -> ⋮ ->
+Repositories**, then install Magpie from the store. GitHub Actions publishes the
+images, so the Supervisor pulls one rather than compiling TypeScript on your
+Raspberry Pi.
+
+To build it yourself instead, pack a self-contained add-on folder and drop it in
+the `addons` share:
+
+```powershell
+npm run addon:pack
+```
+
+The Supervisor builds an add-on with the add-on's own folder as the Docker build
+context, so a folder holding just `config.yaml` and a `Dockerfile` cannot reach
+the source beside it in this repository. That is what the packer exists for, and
+why installing from a repository URL needs a published image.
+
+Two settings come from the add-on options — where footage goes and how loud the
+log is — and everything else stays in `config.yaml`, at
+`/addon_configs/local_magpie/config.yaml` on the host. An options schema cannot
+express a zone polygon.
+
+Running Home Assistant Container or Core instead? There is no Supervisor and so
+no add-on store. Build the same image by hand and point it at your broker:
+
+```powershell
+docker build -f addon/Dockerfile -t magpie .
+```
+
+The honest caveats, in full, are in [addon/DOCS.md](addon/DOCS.md): HomeKit
+pairing needs host networking and so is off, the optional direct port has no
+authentication of its own, and decoding is in software today.
+
 ## HomeKit
 
 ```yaml
@@ -285,7 +324,9 @@ packages/pipeline   ffmpeg supervision, motion, tracking, recording.
 packages/core       Event bus, config, plugin host, store, HTTP/WS API.
 packages/web        React + Vite dashboard.
 plugins/*           Each a self-contained plugin discovered at startup.
-tests/              Unit tests over the pipeline logic.
+tests/              Unit tests over the pipeline logic and the web URL helpers.
+addon/              Home Assistant add-on: image, options schema, run script.
+.github/workflows/  CI, and the add-on image build.
 config/config.yaml  Your configuration. Committed.
 config/config.local.yaml  Secrets, merged over the above. Gitignored.
 data/               Recordings, clips, snapshots, database. Gitignored.
@@ -304,6 +345,10 @@ npm run typecheck
 
 ```powershell
 npm run web:dev
+```
+
+```powershell
+npm run addon:pack
 ```
 
 `web:dev` runs Vite on port 5273 with hot reload, proxying the API to 8080 —

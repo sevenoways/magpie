@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 data/
+dist-addon/
 # Local overrides: this is where camera passwords, the MQTT password and the
 # HomeKit pairing code belong. config.yaml is meant to be committed; this is not.
 *.local.yaml

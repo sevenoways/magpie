@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, relativeTime, type CameraSummary, type DetectionEvent } from '../api';
+import { api, apiUrl, relativeTime, type CameraSummary, type DetectionEvent } from '../api';
 
 interface Props {
   camera: CameraSummary;
@@ -41,7 +41,7 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
 
   const src = useMemo(() => {
     if (!online) return undefined;
-    return live ? api.streamUrl(camera.id) : `/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`;
+    return live ? api.streamUrl(camera.id) : apiUrl(`/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`);
   }, [camera.id, live, online, stillTick]);
 
   const statusTone =
