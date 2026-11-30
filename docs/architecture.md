@@ -1,0 +1,246 @@
+# Architecture
+
+Why Vigil is built the way it is. The decisions that were actually load-bearing,
+and the ones that were deliberately deferred.
+
+## The borrowing, specifically
+
+Frigate and Scrypted solve different problems well, and the interesting thing
+is that their best ideas are orthogonal — they can be combined without
+compromise.
+
+**Frigate's insight is about cost.** Object detection is expensive; motion
+detection is nearly free. So you run the cheap thing constantly and the
+expensive thing only when the cheap thing says something happened. Everything
+else in Frigate follows from that: zones exist so motion you don't care about
+doesn't trigger inference, and two-clock retention exists because the system
+already knows which seconds mattered.
+
+**Scrypted's insight is about coupling.** A camera platform that knows about
+camera brands, detector vendors and smart-home ecosystems becomes unmaintainable.
+So the core knows none of it: it hosts plugins and routes events, and a plugin
+declares what its devices can do.
+
+Vigil takes the cost model from the first and the coupling model from the
+second. In practice this meant the HomeKit bridge was written without touching
+the camera pipeline at all, and the detector can be swapped without the core
+knowing.
+
+## Flow
+
+```
+RTSP substream
+      │
+      ▼
+  ffmpeg ──────────────► RGB24 frames at 640x360, 5 fps
+      │                        │
+      │                        ▼
+      │                  MotionDetector      frame differencing on luma,
+      │                        │             masks applied, regions grouped
+      │                        ▼
+      │                  in a zone?  ──no──► discard
+      │                        │yes
+      │                        ▼
+      │                  ObjectDetector      only now does the GPU wake up
+      │                        │
+      │                        ▼
+      │                  ObjectTracker       per-frame boxes → discrete events
+      │                        │
+      │                        ▼
+      │                  event.new / update / end ──► bus ──► MQTT, HomeKit, UI
+      │                                                │
+RTSP main stream                                        ▼
+      │                                          snapshot + clip
+      ▼
+  ffmpeg -c copy ──► 10s mp4 segments ──► retention sweep
+```
+
+## Decisions
+
+### One decode serves motion and inference
+
+The detect pipeline asks ffmpeg for RGB24 at 640x360 and derives luma for
+motion in-process. The obvious alternative — one greyscale pipeline for motion
+and a separate RGB grab when motion fires — was rejected because the second
+decode costs a full RTSP handshake, roughly a second, which is a second of the
+event you miss.
+
+640x360 is a deliberate ceiling. The model resizes to its own input size
+anyway, so decoding 1080p for detection costs nine times the bandwidth and
+memory for no accuracy gain.
+
+### Recording never shares a process with detection
+
+Recording is a separate ffmpeg doing `-c copy`. Two reasons. Stream copy means
+no re-encode, so it costs almost nothing and the picture is exactly what the
+camera sent. And isolation means nothing in the detection path — a crashed
+model, a hung inference, a GPU driver fault — can ever cost you footage.
+
+### Short segments, not one long file
+
+Ten-second mp4 files with timestamped names. A crash costs ten seconds rather
+than the day's recording, each segment plays standalone in a browser, and
+retention becomes a file-deletion problem rather than a video-editing one. The
+timestamp lives in the filename so segment discovery needs no index that could
+drift out of sync with the disk.
+
+### Motion updates its background only while quiet
+
+The reference frame follows the live image with an exponential moving average,
+but **only when no motion is detected**. Updating during motion would erase the
+object being tracked — a person who stops moving would dissolve into the
+background within seconds and stop being detected. This is the sort of thing
+that works fine in testing and fails exactly when someone is standing still at
+your front door.
+
+### The tracker matches on proximity, not just overlap
+
+IOU alone fails for anything moving quickly. Measured on this implementation:
+an object travelling more than about half its own width between inference
+frames has **zero** overlap with its previous position, and at a detection rate
+of a few frames per second a person at a brisk walk does exactly that. Relying
+on overlap alone fragmented one person crossing a driveway into three or four
+separate events.
+
+So matching falls back to centre distance, bounded by the object's own size,
+and additionally requires the candidate to be of similar area. The size check
+is what stops two different people in the same region being merged into one
+track. Both behaviours are covered by tests, including the negative cases.
+
+### Events are confirmed before they are announced
+
+A track must be seen in `minHits` consecutive frames before it becomes an
+event, and survives `TRACK_TIMEOUT_MS` without a sighting before it closes. The
+first threshold suppresses single-frame false positives; the second stops a
+detector that drops a frame — a person turning sideways, a car behind a pillar
+— from shredding one real event into a dozen.
+
+### Inference drops frames rather than queueing them
+
+If a detection is still running when the next frame arrives, the frame is
+discarded and a counter incremented. Queueing would build an unbounded backlog
+and report detections from seconds ago, which is worse than not reporting them.
+The dropped-frame count is surfaced in the UI because it is the honest signal
+that `detect.maxFps` is set higher than the hardware can sustain.
+
+### Normalised coordinates everywhere
+
+Every box, zone and mask is 0..1 relative to the frame. Zones survive a
+resolution change, a substream swap, or a camera replacement. Storing pixels
+would mean every such change silently invalidates the user's carefully drawn
+zones, which is a miserable failure because nothing errors — detection just
+quietly stops working in the right places.
+
+### Zone membership tests the bottom-centre of a box
+
+Not the centroid. For people and vehicles, the bottom-centre is where the
+object meets the ground. A person standing at the edge of a driveway zone
+should register as in the driveway, not in whatever is behind their head.
+
+### node:sqlite, not better-sqlite3
+
+Node ships SQLite now, so Vigil has no native build step at all. For software
+destined for somebody's home server rather than a controlled container, "npm
+install just works, with no compiler" is worth more than the marginal
+performance of the native binding.
+
+### DirectML is the Windows default, not CUDA
+
+`onnxruntime-node` bundles DirectML, so any Direct3D 12 GPU is accelerated with
+no CUDA toolkit, no cuDNN, and no version matching. CUDA is faster on paper but
+needs a native build fetched by a postinstall script plus a matching cuDNN on
+the host. Asking for that before the first frame is detected is the wrong
+trade; CUDA remains available by setting `providers` explicitly, and is the
+default on non-Windows.
+
+### MJPEG for live view, for now
+
+Each frame already decoded for detection is encoded to JPEG and pushed as
+`multipart/x-mixed-replace`. It works in every browser with no client player,
+no transcode pipeline and no session negotiation. It costs more bandwidth than
+fragmented MP4 and carries no audio, so low-latency HLS or WebRTC is the
+natural upgrade. Reliability today beat elegance later for a dashboard grid.
+
+Streams are mounted only while a camera tile is visible and online, because
+each open stream costs a JPEG encode per frame on the server.
+
+### Config is YAML and stays authoritative
+
+Camera setup belongs in a file you can diff and keep in version control. The
+zone editor writes back to `config.yaml` rather than to the database, so what
+is in the file is what the system runs. The alternative — zones in SQLite,
+cameras in YAML — means two sources of truth and no way to reproduce a setup
+from the repository.
+
+Config is also validated per camera rather than wholesale: one typo in one
+camera skips that camera with a warning, instead of taking the other five
+offline.
+
+## Failure behaviour
+
+Degradation was designed, not discovered. The system is useful at every level
+of brokenness:
+
+| Missing | Result |
+| --- | --- |
+| ONNX model | Motion, recording and live view work; no object labels. Logged once with the fix. |
+| `onnxruntime-node` | Same, with install instructions. |
+| GPU provider | Falls back through the provider list to CPU. |
+| MQTT broker | Everything else runs; the bridge says how to configure it. |
+| `hap-nodejs` | HomeKit skipped, rest unaffected. |
+| A camera offline | That camera retries with exponential backoff to 30s; others unaffected. |
+| ffmpeg absent | Refuses to start, with the path it tried. |
+| Port in use | Clear message naming the port, not a stack trace. |
+| A plugin throwing in `onLoad` | That plugin is skipped; the rest load. |
+| A bus subscriber throwing | Logged; other subscribers still run. |
+
+Three problems were found by actually breaking things rather than by
+inspection, and all three are now covered by tests:
+
+1. **Port conflict crashed the process** with an unhandled `'error'` event.
+   `ws` re-emits the HTTP server's error on the `WebSocketServer` instance,
+   where nothing was listening, so handling it on the HTTP server was not
+   enough.
+2. **Clip extraction silently failed with a relative `dataDir`.** ffmpeg's
+   concat demuxer resolves relative paths against the list file's own directory
+   rather than the working directory. Segment paths are now absolute.
+3. **The HomeKit pairing code leaked through `/api/config`.** The redaction
+   pattern matched `pass`, `secret`, `token` and `key`, but not `pincode` — and
+   a pairing code is a credential, since holding it is enough to pair with the
+   bridge and watch every camera. Redaction now also walks nested objects and
+   arrays, which a camera's `streams` list would otherwise have bypassed.
+
+The third is the one worth dwelling on: it was not a logic error but a
+misjudgement about what counts as a secret, and no amount of testing the
+existing rule would have caught it.
+
+## What was deliberately not built
+
+- **Audio and two-way talk.** Needs careful codec negotiation and is where a
+  lot of HomeKit complexity lives. Declaring audio unsupported is better than
+  declaring it badly: HomeKit breaks the entire stream on a wrong answer rather
+  than merely muting it.
+- **ONVIF discovery.** Vendor presets cover most of the benefit for a fraction
+  of the work.
+- **WebRTC.** Real work, and MJPEG is adequate for a dashboard.
+- **Authentication.** Vigil assumes a trusted LAN. Putting it on the internet
+  without a reverse proxy doing auth would be a mistake, and shipping a
+  half-built login screen would imply otherwise.
+
+## Testing
+
+35 unit tests cover the logic where correctness is subtle and testable without
+hardware: polygon containment, IOU, frame reassembly across arbitrary chunk
+boundaries, motion detection including masks, tracker lifecycle and its
+negative cases, YOLO letterboxing and output decoding, NMS, segment name
+parsing, and stream construction.
+
+The full pipeline was additionally run end to end against a synthetic camera,
+confirming paced ingest at the configured frame rate, motion detection,
+continuous segment recording, event creation with correct coalescing (142
+inferences produced one event, not 142), snapshot writing, clip extraction with
+the pre/post window applied, MJPEG streaming, and the WebSocket feed.
+
+What tests cannot cover here is anything needing real hardware: a physical
+camera of each vendor, an MQTT broker, and an Apple device to pair with. Those
+are called out as unverified in the README rather than implied to work.

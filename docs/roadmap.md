@@ -1,0 +1,67 @@
+# Roadmap
+
+Ordered by value for effort, based on what is actually missing after the first
+build rather than a feature wishlist.
+
+## Next, and worth doing first
+
+**Verify the bridges against real systems.** The MQTT and HomeKit plugins are
+written but untested against a broker and an Apple device. This is the highest
+value work available because it either confirms two headline features or finds
+the bugs that are certainly in them. Neither needs new design — just a broker
+and an iPhone.
+
+**Low-latency live view.** Replace MJPEG with fragmented MP4 over WebSocket
+feeding MSE, or go2rtc-style WebRTC. MJPEG works but costs bandwidth, carries
+no audio, and the latency is visible. fMP4 is the smaller step: the recording
+pipeline already produces h264 that can be fragmented without re-encoding.
+
+**A proper timeline.** Segments and their times are already in the database and
+exposed at `/api/cameras/:id/segments`, but nothing in the UI consumes them.
+Continuous scrubbing with event markers is the one thing an NVR is expected to
+have that Vigil currently does not.
+
+## Worth doing
+
+**ONVIF discovery.** Find cameras on the network and read their stream URLs
+automatically, instead of relying on vendor presets. Mostly removes setup
+friction rather than adding capability.
+
+**Snapshot-based detection for stationary objects.** Motion-gated detection
+cannot see something that arrives and then stays still, because the background
+model absorbs it. A periodic unconditional inference — once a minute, say —
+would catch a parked car or a left parcel. Frigate has the same blind spot.
+
+**Better model support.** The YOLOv8 decoder is hard-coded. Supporting YOLOX
+and RTMDet properly matters for licensing reasons as much as accuracy, since
+both are Apache-2.0 while YOLOv8 is AGPL.
+
+**Per-zone detection settings.** Zones currently filter which labels count.
+Letting each zone set its own `minScore` and `minArea` would help where one
+camera covers both a near doorway and a distant street.
+
+## Later
+
+- **Audio**, including detection of specific sounds. Substantial work, and the
+  main source of HomeKit streaming complexity.
+- **Two-way talk** for doorbell cameras.
+- **PTZ control** — the `PanTiltZoom` interface is defined in the SDK but no
+  plugin implements it.
+- **Authentication and TLS.** Required before Vigil is exposed beyond a trusted
+  LAN. Currently the honest answer is "put it behind a reverse proxy".
+- **Face and licence-plate recognition.** Both carry real privacy and, in some
+  jurisdictions, legal implications. Worth building deliberately, with the
+  implications documented, rather than because the models are available.
+- **Multi-node.** One machine recording, another doing inference.
+
+## Explicitly not planned
+
+**A cloud service.** The whole point is that nothing leaves the machine.
+
+**Re-encoding by default.** Stream copy is why recording is nearly free. Any
+feature that requires a re-encode of the recording path should be opt-in and
+loudly labelled.
+
+**A second config source.** `config.yaml` is authoritative. Settings that live
+only in a database would make a setup impossible to reproduce from the
+repository.

@@ -1,0 +1,334 @@
+import {
+  DeviceInterface,
+  type DetectionEvent,
+  type DeviceDescriptor,
+  type Logger,
+  type PluginHost,
+  type VigilPlugin,
+} from '@vigil/sdk';
+
+interface MqttSettings {
+  /** Broker URL, e.g. mqtt://homeassistant.local:1883 */
+  url?: string;
+  username?: string;
+  password?: string;
+  /** Topic prefix for Vigil's own topics. */
+  topicPrefix?: string;
+  /** Prefix Home Assistant watches for MQTT discovery. Only change this if
+   *  you changed it in HA too. */
+  discoveryPrefix?: string;
+  /** Publish a JPEG to an MQTT camera entity on each event. Convenient, but
+   *  it pushes image payloads through the broker, so it is off by default. */
+  publishSnapshots?: boolean;
+  /** Labels to create an occupancy sensor for. Defaults to the detect labels. */
+  labels?: string[];
+}
+
+/** Minimal surface of the mqtt package we rely on. */
+interface MqttClient {
+  publish(
+    topic: string,
+    payload: string | Buffer,
+    opts?: { qos?: 0 | 1 | 2; retain?: boolean },
+    cb?: (err?: Error) => void,
+  ): void;
+  on(event: 'connect' | 'close' | 'error' | 'reconnect', handler: (arg?: unknown) => void): void;
+  end(force?: boolean, opts?: object, cb?: () => void): void;
+  connected: boolean;
+}
+interface MqttModule {
+  connect(url: string, options?: Record<string, unknown>): MqttClient;
+}
+
+/**
+ * Home Assistant bridge over MQTT.
+ *
+ * Uses MQTT discovery so entities appear in Home Assistant on their own, with
+ * no YAML to write on the HA side. That is the whole appeal of Frigate's HA
+ * integration and it is worth matching: you point Vigil at your broker and the
+ * cameras simply turn up, grouped per device, with motion and per-label
+ * occupancy sensors already wired.
+ */
+class MqttHaPlugin implements VigilPlugin {
+  readonly id = 'mqtt-ha';
+  readonly name = 'Home Assistant (MQTT)';
+
+  private client?: MqttClient;
+  private log!: Logger;
+  private settings!: MqttSettings;
+  private prefix = 'vigil';
+  private discoveryPrefix = 'homeassistant';
+  private labels: string[] = [];
+  private devices: DeviceDescriptor[] = [];
+  /** Per camera, which labels are currently present, so an occupancy sensor
+   *  only clears once the last object of that label has gone. */
+  private occupancy = new Map<string, Map<string, Set<string>>>();
+  private clearTimers = new Map<string, NodeJS.Timeout>();
+
+  async onLoad(host: PluginHost): Promise<void> {
+    this.log = host.log;
+    this.settings = host.settings as MqttSettings;
+    this.prefix = this.settings.topicPrefix ?? 'vigil';
+    this.discoveryPrefix = this.settings.discoveryPrefix ?? 'homeassistant';
+    this.labels = this.settings.labels ?? host.config.detect.labels;
+
+    const url = this.settings.url;
+    if (!url) {
+      host.log.warn(
+        'no broker configured; set plugins["mqtt-ha"].url to mqtt://your-broker:1883 to enable',
+      );
+      return;
+    }
+
+    let mqtt: MqttModule;
+    try {
+      mqtt = (await import('mqtt')) as unknown as MqttModule;
+    } catch {
+      host.log.error('the "mqtt" package is not installed; run npm install');
+      return;
+    }
+
+    const availability = `${this.prefix}/availability`;
+    this.client = mqtt.connect(url, {
+      username: this.settings.username,
+      password: this.settings.password,
+      // HA must learn we are gone if the process dies, or every entity stays
+      // stuck at its last value forever.
+      will: { topic: availability, payload: 'offline', qos: 1, retain: true },
+      reconnectPeriod: 5_000,
+      clientId: `vigil_${Math.random().toString(16).slice(2, 10)}`,
+    });
+
+    this.client.on('connect', () => {
+      host.log.info(`connected to broker at ${url}`);
+      this.publish(availability, 'online', true);
+      // Re-announce on every reconnect: HA may have restarted while we were
+      // away and discarded its non-retained view of our entities.
+      this.publishDiscovery();
+      this.publishAllStates();
+    });
+    this.client.on('error', (err) => host.log.warn(`broker error: ${String(err)}`));
+    this.client.on('close', () => host.log.debug('broker connection closed'));
+
+    host.on('devices.changed', () => {
+      this.devices = host.config.cameras.map((camera) => ({
+        id: camera.id,
+        name: camera.name,
+        interfaces: [DeviceInterface.VideoCamera, DeviceInterface.MotionSensor],
+      }));
+      this.publishDiscovery();
+    });
+
+    host.on('camera.motion', (payload) => {
+      this.publish(
+        `${this.prefix}/${payload.cameraId}/motion`,
+        payload.motion ? 'ON' : 'OFF',
+        true,
+      );
+      this.publish(
+        `${this.prefix}/${payload.cameraId}/motion/magnitude`,
+        payload.magnitude.toFixed(5),
+        true,
+      );
+    });
+
+    host.on('camera.state', (payload) => {
+      this.publish(`${this.prefix}/${payload.cameraId}/status`, payload.status, true);
+    });
+
+    host.on('event.new', (event) => this.onEvent(event, true));
+    host.on('event.update', (event) => this.onEvent(event, true));
+    host.on('event.end', (event) => this.onEvent(event, false));
+
+    // Seed the device list from config so discovery can run even before the
+    // camera plugin has reported in.
+    this.devices = host.config.cameras.map((camera) => ({
+      id: camera.id,
+      name: camera.name,
+      interfaces: [DeviceInterface.VideoCamera, DeviceInterface.MotionSensor],
+    }));
+  }
+
+  /** Track per-label occupancy and publish the full event as JSON.
+   *
+   *  The JSON topic is the useful one for automations: it carries the label,
+   *  score and zones together, so a template can act on "person in driveway"
+   *  rather than needing several entities correlated by timestamp. */
+  private onEvent(event: DetectionEvent, present: boolean): void {
+    const base = `${this.prefix}/${event.cameraId}`;
+    this.publish(`${base}/events`, JSON.stringify(event), false);
+
+    let perCamera = this.occupancy.get(event.cameraId);
+    if (!perCamera) {
+      perCamera = new Map();
+      this.occupancy.set(event.cameraId, perCamera);
+    }
+    let holders = perCamera.get(event.label);
+    if (!holders) {
+      holders = new Set();
+      perCamera.set(event.label, holders);
+    }
+
+    if (present) holders.add(event.id);
+    else holders.delete(event.id);
+
+    const topic = `${base}/${sanitise(event.label)}/occupancy`;
+    const key = `${event.cameraId}:${event.label}`;
+
+    if (holders.size > 0) {
+      const timer = this.clearTimers.get(key);
+      if (timer) {
+        clearTimeout(timer);
+        this.clearTimers.delete(key);
+      }
+      this.publish(topic, 'ON', true);
+      this.publish(`${base}/${sanitise(event.label)}/score`, event.topScore.toFixed(3), true);
+      if (event.zones.length) {
+        this.publish(`${base}/${sanitise(event.label)}/zones`, JSON.stringify(event.zones), true);
+      }
+    } else {
+      // Short hold before clearing. A detector dropping an object for a frame
+      // or two would otherwise flap the sensor, and flapping sensors make
+      // Home Assistant automations fire twice.
+      if (this.clearTimers.has(key)) return;
+      const timer = setTimeout(() => {
+        this.clearTimers.delete(key);
+        if ((this.occupancy.get(event.cameraId)?.get(event.label)?.size ?? 0) === 0) {
+          this.publish(topic, 'OFF', true);
+        }
+      }, 3_000);
+      timer.unref();
+      this.clearTimers.set(key, timer);
+    }
+  }
+
+  /**
+   * Announce every entity via MQTT discovery.
+   *
+   * Each camera becomes one HA device with several entities beneath it, so the
+   * HA UI groups them sensibly instead of scattering twenty loose sensors.
+   */
+  private publishDiscovery(): void {
+    const availability = `${this.prefix}/availability`;
+
+    for (const device of this.devices) {
+      const nodeId = sanitise(device.id);
+      const deviceBlock = {
+        identifiers: [`vigil_${nodeId}`],
+        name: device.name,
+        manufacturer: 'Vigil',
+        model: device.model ?? 'Camera',
+        sw_version: '0.1.0',
+      };
+      const common = {
+        availability_topic: availability,
+        payload_available: 'online',
+        payload_not_available: 'offline',
+        device: deviceBlock,
+      };
+
+      this.announce('binary_sensor', nodeId, 'motion', {
+        ...common,
+        name: 'Motion',
+        unique_id: `vigil_${nodeId}_motion`,
+        state_topic: `${this.prefix}/${device.id}/motion`,
+        payload_on: 'ON',
+        payload_off: 'OFF',
+        device_class: 'motion',
+      });
+
+      for (const label of this.labels) {
+        const slug = sanitise(label);
+        this.announce('binary_sensor', nodeId, `${slug}_occupancy`, {
+          ...common,
+          name: `${titleCase(label)} detected`,
+          unique_id: `vigil_${nodeId}_${slug}_occupancy`,
+          state_topic: `${this.prefix}/${device.id}/${slug}/occupancy`,
+          payload_on: 'ON',
+          payload_off: 'OFF',
+          device_class: label === 'person' ? 'occupancy' : 'motion',
+        });
+      }
+
+      this.announce('sensor', nodeId, 'status', {
+        ...common,
+        name: 'Status',
+        unique_id: `vigil_${nodeId}_status`,
+        state_topic: `${this.prefix}/${device.id}/status`,
+        // A diagnostic entity is tucked away in HA's device page rather than
+        // cluttering the dashboard.
+        entity_category: 'diagnostic',
+      });
+
+      if (this.settings.publishSnapshots) {
+        this.announce('camera', nodeId, 'snapshot', {
+          ...common,
+          name: 'Last detection',
+          unique_id: `vigil_${nodeId}_snapshot`,
+          topic: `${this.prefix}/${device.id}/snapshot`,
+          image_encoding: 'b64',
+        });
+      }
+    }
+
+    if (this.devices.length) {
+      this.log.info(`published discovery for ${this.devices.length} camera(s)`);
+    }
+  }
+
+  private publishAllStates(): void {
+    for (const device of this.devices) {
+      // Default everything to off on connect, so HA never shows a stale "on"
+      // inherited from a previous run.
+      this.publish(`${this.prefix}/${device.id}/motion`, 'OFF', true);
+      for (const label of this.labels) {
+        this.publish(`${this.prefix}/${device.id}/${sanitise(label)}/occupancy`, 'OFF', true);
+      }
+    }
+  }
+
+  private announce(
+    component: string,
+    nodeId: string,
+    objectId: string,
+    payload: Record<string, unknown>,
+  ): void {
+    const topic = `${this.discoveryPrefix}/${component}/vigil_${nodeId}/${objectId}/config`;
+    // Discovery messages are retained so HA picks them up whenever it starts,
+    // not only when Vigil happens to be connecting.
+    this.publish(topic, JSON.stringify(payload), true);
+  }
+
+  private publish(topic: string, payload: string | Buffer, retain: boolean): void {
+    if (!this.client?.connected) return;
+    this.client.publish(topic, payload, { qos: 0, retain }, (err) => {
+      if (err) this.log.debug(`publish to ${topic} failed: ${err.message}`);
+    });
+  }
+
+  async onUnload(): Promise<void> {
+    for (const timer of this.clearTimers.values()) clearTimeout(timer);
+    this.clearTimers.clear();
+    if (!this.client) return;
+    // Mark ourselves offline explicitly; the will message only fires on an
+    // unclean disconnect.
+    this.publish(`${this.prefix}/availability`, 'offline', true);
+    await new Promise<void>((resolve) => {
+      this.client!.end(false, {}, () => resolve());
+      setTimeout(resolve, 2_000);
+    });
+  }
+}
+
+/** MQTT topic segments and HA object ids both dislike spaces and slashes. */
+function sanitise(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+}
+
+function titleCase(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+export default function createPlugin(): VigilPlugin {
+  return new MqttHaPlugin();
+}

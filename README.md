@@ -1,0 +1,294 @@
+# Vigil
+
+A local-first NVR and camera integration platform. Motion-gated AI object
+detection, 24/7 recording with object-aware retention, a plugin core, and
+bridges to Home Assistant and HomeKit.
+
+Built by taking the ideas that Frigate and Scrypted each get right and putting
+them in one place:
+
+| From Frigate | From Scrypted |
+| --- | --- |
+| Cheap motion detection gates expensive inference | A thin core that only hosts plugins and an event bus |
+| Zones and masks, so a passing car isn't an event | Typed device interfaces, so the core knows nothing about camera brands |
+| Two-clock retention: short for all footage, long for events | Bridges to other ecosystems as plugins, not core features |
+| Review events, don't scrub hours of video | Hot-reloadable plugins written in one language |
+| Record by stream copy — never re-encode | One pairing covers every camera |
+
+Everything runs on your own machine. Nothing is sent anywhere.
+
+## Status
+
+Honest summary of what is proven and what is not:
+
+- **Verified working**: camera ingest, motion detection with masks and zones,
+  object tracking, event creation, snapshots, continuous segmented recording,
+  clip extraction with pre/post capture, the HTTP/WebSocket API, MJPEG live
+  view, the web UI, and graceful degradation when the model or broker is
+  absent. 35 unit tests pass, and the full pipeline was run end to end against
+  a synthetic camera.
+- **Implemented, not verified against real hardware**: the RTSP vendor presets
+  (written from the documented URL schemes, but not tested against a physical
+  camera of each brand), the Home Assistant MQTT bridge (no broker was
+  available here), and HomeKit — where motion and snapshots are
+  straightforward but live SRTP streaming has not been through a real Home
+  app. Treat first pairing as a test.
+- **Not built**: audio, two-way talk, ONVIF discovery, PTZ, face or
+  licence-plate recognition, low-latency WebRTC/HLS live view (MJPEG is used
+  instead), and authentication. See [docs/roadmap.md](docs/roadmap.md).
+
+### Security posture
+
+Vigil has **no authentication**. It assumes a trusted LAN. Do not expose port
+8080 to the internet without a reverse proxy handling auth and TLS.
+
+Secrets in `config.yaml` — camera passwords, the MQTT password, the HomeKit
+pairing code, and credentials embedded in stream URLs — are redacted from
+`/api/config` before it reaches a browser, and stripped from log lines. The
+pairing code counts as a secret: anyone holding it can pair with the bridge and
+view every camera on it.
+
+## Requirements
+
+- **Node.js 22+** (developed on 24)
+- **ffmpeg** on `PATH`, or set `ffmpegPath` in the config
+- A GPU is optional but strongly recommended for detection. On Windows,
+  DirectML is bundled with `onnxruntime-node`, so any Direct3D 12 GPU is
+  accelerated with no CUDA toolkit to install.
+
+## Quick start
+
+```powershell
+npm install
+```
+
+```powershell
+npm run build
+```
+
+Generate a synthetic camera so you can see it work before touching real
+hardware:
+
+```powershell
+npm run testcam:make
+```
+
+```powershell
+npm run dev
+```
+
+Then open <http://localhost:8080>.
+
+The shipped `config/config.yaml` already points at the synthetic camera, so you
+should see a live tile, motion flagging, and segments accumulating under
+`data/recordings/`.
+
+### Adding a real camera
+
+Edit `config/config.yaml`. Either give the stream URLs directly:
+
+```yaml
+cameras:
+  - id: driveway
+    name: Driveway
+    options:
+      main: rtsp://user:pass@192.168.1.50:554/Streaming/Channels/101
+      sub: rtsp://user:pass@192.168.1.50:554/Streaming/Channels/102
+```
+
+…or name a vendor preset and let Vigil build them:
+
+```yaml
+cameras:
+  - id: driveway
+    name: Driveway
+    options:
+      host: 192.168.1.50
+      username: admin
+      password: secret
+      preset: hikvision
+```
+
+Presets: `hikvision`, `dahua`, `amcrest`, `reolink`, `unifi`, `tapo`, `wyze`,
+`generic`. If yours isn't listed, set `mainPath` and `subPath` explicitly.
+
+**Give Vigil the substream for detection if your camera has one.** Running
+inference on a 4K main stream costs enormously more and detects nothing extra,
+because the model downscales to its own input size regardless.
+
+### Enabling object detection
+
+Detection needs an ONNX model in `models/`. There is no automatic download,
+deliberately — see the licensing note below.
+
+```powershell
+npm run model:fetch
+```
+
+That prints the two ways to get one. The reproducible route needs Python:
+
+```powershell
+pip install ultralytics; yolo export model=yolov8n.pt format=onnx opset=12 imgsz=640
+```
+
+Move the resulting `yolov8n.onnx` into `models/` and restart.
+
+> **Licensing matters here.** Ultralytics YOLOv8 is **AGPL-3.0**, not a
+> permissive licence. Fine for personal use at home; incompatible with shipping
+> Vigil inside a closed product. Permissively licensed alternatives that export
+> to ONNX and work with this decoder are YOLOX and RTMDet, both Apache-2.0.
+> Vigil's own code is MIT.
+
+Without a model, Vigil still runs: you get motion detection, recording and live
+view, just no object labels.
+
+### Testing the event pipeline without a model
+
+Set `plugins.detect-demo.enabled: true` in the config. A synthetic detector
+reports fabricated detections on a timer, which exercises events, snapshots,
+clips, MQTT and HomeKit end to end. It logs a warning while active, and should
+never be left on in a real installation.
+
+## Home Assistant
+
+Point the MQTT plugin at your broker:
+
+```yaml
+plugins:
+  mqtt-ha:
+    url: mqtt://homeassistant.local:1883
+    username: vigil
+    password: changeme
+```
+
+Entities appear in Home Assistant on their own through MQTT discovery — no YAML
+on the HA side. Per camera you get a motion sensor, one occupancy sensor per
+tracked label, a status diagnostic, and a JSON event topic
+(`vigil/<camera>/events`) carrying label, score and zones together. That last
+one is usually what you want for automations: it lets a template act on
+"person in driveway" directly instead of correlating separate entities.
+
+## HomeKit
+
+```yaml
+plugins:
+  homekit:
+    enabled: true
+    pincode: XXX-XX-XXX   # eight digits of your own, as 123-45-678
+    hardwareEncoder: nvenc
+```
+
+Disabled by default because publishing a bridge announces itself on your local
+network, which should be a deliberate choice. Cameras appear as one bridge, so
+a single pairing covers all of them.
+
+There is no default pairing code. Vigil refuses to publish the bridge until you
+set one, and rejects the runs HomeKit itself forbids, because a code shipped in
+the repository would be the same in every copy — and holding it is enough to
+pair and watch every camera. Motion sensors and snapshots are the solid
+part; live streaming is implemented but unverified against a real Home app.
+
+## Configuration
+
+Cameras inherit the top-level `motion`, `detect` and `record` blocks and
+override individual keys. The settings that actually matter:
+
+| Setting | What it does |
+| --- | --- |
+| `motion.minMagnitude` | Fraction of frame that must change. The knob that stops a swaying tree waking the GPU all night. |
+| `motion.threshold` | Per-pixel delta that counts as change. Raise it if night-time sensor grain triggers motion. |
+| `detect.motionGated` | Only infer while something moves. The single biggest performance decision. |
+| `detect.maxFps` | Caps inference during sustained motion. |
+| `record.retainDays` | How long all footage is kept. |
+| `record.retainEventDays` | How long footage overlapping an event is kept. |
+| `record.preCapture` | Seconds before an event to include in its clip. Why a clip shows someone walking up, not just standing there. |
+
+Zones and masks use normalised 0..1 coordinates, so they survive a resolution
+change. Draw them in the **Zones** tab and they are written back to
+`config.yaml`, which stays the single source of truth.
+
+## Architecture
+
+```
+                 ┌──────────── plugins (discovered from plugins/) ───────────┐
+                 │  camera-rtsp   detect-onnx   mqtt-ha   homekit   demo     │
+                 └───────┬──────────────┬───────────┬─────────┬──────────────┘
+                         │ VideoCamera  │ Object-   │ Bridge  │ Bridge
+                         │              │ Detector  │         │
+   cameras ──► ffmpeg ──► motion gate ──► inference ──► tracker ──► events
+                 │  (one cheap decode)   (only when    (one event   │
+                 │                        moving)      per object)  │
+                 └──► ffmpeg stream copy ──► segments ──► clips ◄────┘
+                                                │
+                                      SQLite (node:sqlite)
+                                                │
+                                   HTTP + WebSocket API ──► web UI
+```
+
+Full reasoning in [docs/architecture.md](docs/architecture.md).
+
+## Layout
+
+```
+packages/sdk        Types and plugin contract. Depends on nothing.
+packages/pipeline   ffmpeg supervision, motion, tracking, recording.
+packages/core       Event bus, config, plugin host, store, HTTP/WS API.
+packages/web        React + Vite dashboard.
+plugins/*           Each a self-contained plugin discovered at startup.
+tests/              Unit tests over the pipeline logic.
+config/config.yaml  Your configuration.
+data/               Recordings, clips, snapshots, database. Gitignored.
+models/             ONNX models. Gitignored.
+```
+
+## Commands
+
+```powershell
+npm test
+```
+
+```powershell
+npm run typecheck
+```
+
+```powershell
+npm run web:dev
+```
+
+`web:dev` runs Vite on port 5273 with hot reload, proxying the API to 8080 —
+use it alongside `npm run serve` when working on the UI.
+
+## Writing a plugin
+
+A directory under `plugins/` with a `package.json` carrying a `vigil.plugin`
+entry is discovered automatically. Export a factory as default:
+
+```ts
+import { DeviceInterface, type PluginHost, type VigilPlugin } from '@vigil/sdk';
+
+class MyPlugin implements VigilPlugin {
+  readonly id = 'my-plugin';
+  readonly name = 'My Plugin';
+
+  async onLoad(host: PluginHost): Promise<void> {
+    host.on('event.new', (event) => {
+      host.log.info(`${event.label} on ${event.cameraId}`);
+    });
+    host.registerDevices([
+      { id: 'thing', name: 'Thing', interfaces: [DeviceInterface.MotionSensor] },
+    ]);
+  }
+}
+
+export default function createPlugin(): VigilPlugin {
+  return new MyPlugin();
+}
+```
+
+The core never learns your plugin exists at compile time. It declares which
+interfaces its devices implement, and the pipeline and UI adapt.
+
+## Licence
+
+MIT. Note that models you supply carry their own licences — see the detection
+section above.

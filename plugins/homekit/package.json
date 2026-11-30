@@ -1,0 +1,17 @@
+{
+  "name": "@vigil/plugin-homekit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HomeKit bridge with motion, snapshots and streaming",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "vigil": {
+    "plugin": "./dist/index.js"
+  },
+  "dependencies": {
+    "@vigil/sdk": "0.1.0",
+    "hap-nodejs": "^1.2.0",
+    "node-persist": "^3.1.3"
+  }
+}

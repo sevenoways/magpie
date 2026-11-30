@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/sdk"
+    },
+    {
+      "path": "./packages/pipeline"
+    },
+    {
+      "path": "./packages/core"
+    },
+    {
+      "path": "./plugins/camera-rtsp"
+    },
+    {
+      "path": "./plugins/detect-onnx"
+    },
+    {
+      "path": "./plugins/mqtt-ha"
+    },
+    {
+      "path": "./plugins/homekit"
+    },
+    {
+      "path": "./plugins/detect-demo"
+    }
+  ]
+}

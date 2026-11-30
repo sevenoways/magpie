@@ -1,0 +1,143 @@
+# Vigil configuration.
+#
+# Cameras inherit the top-level motion / detect / record blocks; anything set
+# inside a camera overrides just those keys for that camera.
+# Zone and mask polygons use normalised 0..1 coordinates, so they survive a
+# resolution change or a substream swap.
+
+port: 8080
+dataDir: ./data
+ffmpegPath: ffmpeg
+logLevel: info
+
+motion:
+  # Per-pixel luma delta that counts as changed. Raise it if sensor noise or
+  # grain is triggering motion at night.
+  threshold: 22
+  # Fraction of the frame that must change before it counts as motion. This is
+  # the knob that stops a swaying tree waking the detector all night.
+  minMagnitude: 0.0035
+  # Motion is cheap, but there is no point sampling faster than things move.
+  fps: 5
+  masks: []
+
+detect:
+  enabled: true
+  # Only run inference while something is moving. The single most important
+  # performance setting in the system.
+  motionGated: true
+  maxFps: 5
+  minScore: 0.45
+  labels:
+    - person
+    - car
+    - truck
+    - bus
+    - bicycle
+    - motorcycle
+    - cat
+    - dog
+
+record:
+  enabled: true
+  # Keep all footage this long...
+  retainDays: 3
+  # ...and footage overlapping a detection this long.
+  retainEventDays: 30
+  segmentSeconds: 10
+  # Seconds either side of an event to include in its clip. Pre-capture is why
+  # a clip shows someone walking up, not just standing at the door.
+  preCapture: 5
+  postCapture: 5
+
+cameras:
+  # A synthetic camera reading a local file, used to exercise the pipeline with
+  # no hardware. Delete this once you have added a real camera.
+  - id: testcam
+    name: Test Pattern
+    options:
+      main: ./data/testcam.mp4
+    detect:
+      # The test pattern contains no real objects, so inference would only
+      # waste GPU time here.
+      enabled: false
+    record:
+      enabled: true
+      segmentSeconds: 5
+
+  # --- Real camera examples. Uncomment and edit one of these. ---
+  #
+  # Explicit URLs, which always works:
+  # - id: driveway
+  #   name: Driveway
+  #   options:
+  #     main: rtsp://user:pass@192.168.1.50:554/Streaming/Channels/101
+  #     sub: rtsp://user:pass@192.168.1.50:554/Streaming/Channels/102
+  #   zones:
+  #     - name: driveway
+  #       polygon:
+  #         - { x: 0.10, y: 0.45 }
+  #         - { x: 0.90, y: 0.45 }
+  #         - { x: 0.95, y: 0.95 }
+  #         - { x: 0.05, y: 0.95 }
+  #       labels: [person, car]
+  #
+  # Or by vendor preset, which builds the URLs for you. Presets:
+  # hikvision, dahua, amcrest, reolink, unifi, tapo, wyze, generic.
+  # - id: frontdoor
+  #   name: Front Door
+  #   options:
+  #     host: 192.168.1.51
+  #     username: admin
+  #     password: secret
+  #     preset: reolink
+
+plugins:
+  camera-rtsp: {}
+
+  detect-demo:
+    # Synthetic detector: reports fabricated detections on a timer so you can
+    # verify events, clips, MQTT and HomeKit before a real model or camera is
+    # in place. Never leave this on in a real installation.
+    enabled: false
+    label: person
+    score: 0.91
+    probability: 0.5
+    move: true
+
+  detect-onnx:
+    # Path to a YOLOv8 ONNX export, relative to the repo root.
+    # Run: node scripts/fetch-model.mjs --help
+    model: models/yolov8n.onnx
+    inputSize: 640
+    # Leave unset to auto-pick: DirectML then CPU on Windows, CUDA then CPU
+    # elsewhere. DirectML needs no CUDA toolkit and drives any D3D12 GPU.
+    # providers: [dml, cpu]
+    minScore: 0.3
+
+  mqtt-ha:
+    # Set this to enable the Home Assistant bridge. Entities appear in HA on
+    # their own via MQTT discovery; no YAML needed on the HA side.
+    # url: mqtt://homeassistant.local:1883
+    # username: vigil
+    # password: changeme
+    topicPrefix: vigil
+    discoveryPrefix: homeassistant
+    publishSnapshots: false
+
+  homekit:
+    # Disabled by default: publishing a HomeKit bridge announces itself on your
+    # local network, which should be a deliberate choice rather than a default.
+    enabled: false
+    bridgeName: Vigil
+    # Required, and deliberately not supplied: a pairing code shipped in the
+    # repository would be the same one in every copy, and anyone holding it can
+    # pair with the bridge and watch every camera. Pick eight digits of your
+    # own. HomeKit refuses runs like 111-11-111 and 123-45-678.
+    pincode: XXX-XX-XXX
+    port: 51826
+    streaming: true
+    # Re-encoding for HomeKit is expensive; nvenc offloads it to the GPU.
+    hardwareEncoder: nvenc
+    # Skip the re-encode entirely if your camera's h264 already suits HomeKit.
+    allowCopy: false

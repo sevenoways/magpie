@@ -1,0 +1,33 @@
+{
+  "name": "vigil",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first NVR and camera integration platform: motion-gated AI detection with a plugin core.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "plugins/*"
+  ],
+  "scripts": {
+    "build": "tsc --build tsconfig.build.json",
+    "clean": "tsc --build tsconfig.build.json --clean",
+    "dev": "npm run build && npm run serve",
+    "start": "npm run build && npm run web:build && node --enable-source-maps packages/core/dist/main.js",
+    "web:dev": "npm -w @vigil/web run dev",
+    "web:build": "npm -w @vigil/web run build",
+    "typecheck": "tsc --build tsconfig.build.json --dry",
+    "test": "npm run build && node --test tests/pipeline.test.mjs",
+    "serve": "node --enable-source-maps packages/core/dist/main.js",
+    "model:fetch": "node scripts/fetch-model.mjs",
+    "detector:install": "npm install -w @vigil/plugin-detect-onnx --save-optional onnxruntime-node@^1.20.1",
+    "testcam:make": "node scripts/make-testcam.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

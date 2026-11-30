@@ -1,0 +1,620 @@
+import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { Logger, VigilConfig, VigilEventName } from '@vigil/sdk';
+import { encodeJpeg } from '@vigil/pipeline';
+import type { EventBus } from './bus.js';
+import type { EventStore } from './store.js';
+import type { CameraManager } from './manager.js';
+import type { PluginManager } from './plugins.js';
+import { saveConfig } from './config.js';
+
+/** Events pushed to connected browsers. Deliberately a whitelist: raw
+ *  per-frame detections would flood a socket for no benefit. */
+const PUSHED_EVENTS: VigilEventName[] = [
+  'camera.state',
+  'camera.motion',
+  'event.new',
+  'event.update',
+  'event.end',
+  'recording.segment',
+  'log',
+];
+
+const MJPEG_BOUNDARY = 'vigilframe';
+
+export interface ApiOptions {
+  config: VigilConfig;
+  configFile: string;
+  bus: EventBus;
+  store: EventStore;
+  cameras: CameraManager;
+  plugins: PluginManager;
+  log: Logger;
+  /** Directory holding the built web UI, if it has been built. */
+  webDir?: string;
+}
+
+/**
+ * HTTP and WebSocket API.
+ *
+ * Hand-rolled on node:http rather than pulling in a framework: the route count
+ * is small, and the streaming endpoints (MJPEG, ranged mp4) need direct
+ * control of the response socket anyway.
+ */
+export class ApiServer {
+  private server?: http.Server;
+  private wss?: WebSocketServer;
+  private clients = new Set<WebSocket>();
+
+  constructor(private readonly opts: ApiOptions) {}
+
+  async start(): Promise<void> {
+    const server = http.createServer((req, res) => {
+      void this.handle(req, res).catch((err) => {
+        this.opts.log.warn(`request failed: ${(err as Error).message}`);
+        if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+        else res.end();
+      });
+    });
+
+    this.wss = new WebSocketServer({ server, path: '/ws' });
+    // A WebSocketServer with no 'error' listener crashes the process on any
+    // error, including ones forwarded from the HTTP server it is attached to.
+    this.wss.on('error', (err) => {
+      this.opts.log.warn(`websocket server error: ${err.message}`);
+    });
+    this.wss.on('connection', (socket) => {
+      this.clients.add(socket);
+      socket.on('close', () => this.clients.delete(socket));
+      socket.on('error', () => this.clients.delete(socket));
+      // Send a snapshot of current state so a page that just loaded is not
+      // blank until something happens to move.
+      send(socket, 'hello', {
+        cameras: this.opts.cameras.describeCameras(),
+        recent: this.opts.store.queryEvents({ limit: 50 }),
+      });
+    });
+
+    for (const name of PUSHED_EVENTS) {
+      this.opts.bus.on(name, (payload) => this.broadcast(name, payload));
+    }
+
+    this.server = server;
+    const port = this.opts.config.port;
+
+    await new Promise<void>((resolve, reject) => {
+      const fail = (err: NodeJS.ErrnoException): void => {
+        // A port clash is overwhelmingly the most common startup failure —
+        // usually a previous Vigil that did not exit — so say so plainly
+        // instead of handing the user a stack trace.
+        if (err.code === 'EADDRINUSE') {
+          reject(
+            new Error(
+              `port ${port} is already in use. Another Vigil may still be running, ` +
+                'or change "port" in config.yaml.',
+            ),
+          );
+          return;
+        }
+        if (err.code === 'EACCES') {
+          reject(new Error(`not allowed to bind port ${port}. Try a port above 1024.`));
+          return;
+        }
+        reject(err);
+      };
+
+      server.once('error', fail);
+      // ws re-emits the HTTP server's 'error' on the WebSocketServer as well.
+      // Without a listener here, a failed listen takes the process down with
+      // an unhandled 'error' event even though the error was handled above.
+      this.wss?.once('error', () => undefined);
+
+      server.listen(port, () => {
+        server.off('error', fail);
+        resolve();
+      });
+    });
+    this.opts.log.info(`API listening on http://localhost:${port}`);
+  }
+
+  private broadcast(event: string, payload: unknown): void {
+    if (!this.clients.size) return;
+    const message = JSON.stringify({ event, payload });
+    for (const client of this.clients) {
+      // readyState 1 is OPEN; writing to a closing socket throws.
+      if (client.readyState === 1) {
+        try {
+          client.send(message);
+        } catch {
+          this.clients.delete(client);
+        }
+      }
+    }
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const route = url.pathname;
+
+    // The UI is served from the same origin in production, but a dev Vite
+    // server runs on another port, so CORS is needed for local development.
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'content-type');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204).end();
+      return;
+    }
+
+    if (route === '/api/status') return this.getStatus(res);
+    if (route === '/api/cameras') return sendJson(res, 200, this.opts.cameras.describeCameras());
+    if (route === '/api/config') return this.getConfig(res);
+    if (route === '/api/events') return this.getEvents(url, res);
+
+    let match: RegExpExecArray | null;
+
+    if ((match = /^\/api\/cameras\/([^/]+)\/snapshot\.jpg$/.exec(route))) {
+      return this.getSnapshot(match[1]!, res);
+    }
+    if ((match = /^\/api\/cameras\/([^/]+)\/stream\.mjpeg$/.exec(route))) {
+      return this.streamMjpeg(match[1]!, req, res);
+    }
+    if ((match = /^\/api\/cameras\/([^/]+)\/zones$/.exec(route)) && req.method === 'POST') {
+      return this.saveZones(match[1]!, req, res);
+    }
+    if ((match = /^\/api\/cameras\/([^/]+)\/segments$/.exec(route))) {
+      return this.getSegments(match[1]!, url, res);
+    }
+    if ((match = /^\/api\/events\/([^/]+)\/clip\.mp4$/.exec(route))) {
+      return this.getEventMedia(match[1]!, 'clip', req, res);
+    }
+    if ((match = /^\/api\/events\/([^/]+)\/snapshot\.jpg$/.exec(route))) {
+      return this.getEventMedia(match[1]!, 'snapshot', req, res);
+    }
+    if ((match = /^\/api\/events\/([^/]+)$/.exec(route))) {
+      const event = this.opts.store.getEvent(match[1]!);
+      return event ? sendJson(res, 200, event) : sendJson(res, 404, { error: 'no such event' });
+    }
+    if (route.startsWith('/api/plugins/')) {
+      return this.handlePluginRoute(route, url, req, res);
+    }
+
+    if (this.opts.webDir) return this.serveStatic(route, res);
+    sendJson(res, 404, { error: 'not found' });
+  }
+
+  private getStatus(res: http.ServerResponse): void {
+    const { cameras, store, plugins } = this.opts;
+    sendJson(res, 200, {
+      ok: true,
+      version: '0.1.0',
+      uptimeSeconds: Math.round(process.uptime()),
+      cameras: cameras.getStatuses(),
+      plugins: plugins.pluginIds(),
+      devices: plugins.allDevices(),
+      store: store.stats(),
+    });
+  }
+
+  private getConfig(res: http.ServerResponse): void {
+    // Credentials live in camera options; never hand them to a browser.
+    const config = structuredClone(this.opts.config);
+    for (const camera of config.cameras) {
+      if (camera.options) camera.options = redactOptions(camera.options);
+    }
+    config.plugins = Object.fromEntries(
+      Object.entries(config.plugins).map(([k, v]) => [k, redactOptions(v)]),
+    ) as VigilConfig['plugins'];
+    sendJson(res, 200, config);
+  }
+
+  private getEvents(url: URL, res: http.ServerResponse): void {
+    const q = url.searchParams;
+    const num = (key: string): number | undefined => {
+      const raw = q.get(key);
+      if (raw === null) return undefined;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    };
+    const events = this.opts.store.queryEvents({
+      cameraId: q.get('camera') ?? undefined,
+      label: q.get('label') ?? undefined,
+      zone: q.get('zone') ?? undefined,
+      since: num('since'),
+      until: num('until'),
+      hasClip: q.get('hasClip') === 'true',
+      limit: num('limit') ?? 100,
+      offset: num('offset') ?? 0,
+    });
+    sendJson(res, 200, events);
+  }
+
+  private getSegments(cameraId: string, url: URL, res: http.ServerResponse): void {
+    const from = Number(url.searchParams.get('from') ?? Date.now() - 3_600_000);
+    const to = Number(url.searchParams.get('to') ?? Date.now());
+    sendJson(res, 200, this.opts.store.querySegments(cameraId, from, to));
+  }
+
+  private async getSnapshot(cameraId: string, res: http.ServerResponse): Promise<void> {
+    const worker = this.opts.cameras.getWorker(cameraId);
+    if (!worker) {
+      sendJson(res, 404, { error: 'no such camera' });
+      return;
+    }
+    try {
+      const jpeg = await worker.takeSnapshot();
+      res.writeHead(200, {
+        'content-type': 'image/jpeg',
+        'content-length': jpeg.length,
+        // A snapshot is a live value; caching it would freeze the dashboard.
+        'cache-control': 'no-store',
+      });
+      res.end(jpeg);
+    } catch (err) {
+      sendJson(res, 503, { error: (err as Error).message });
+    }
+  }
+
+  /**
+   * MJPEG live view.
+   *
+   * Chosen because it works in every browser with no client-side player, no
+   * transcode pipeline and no negotiation: each frame we already decoded for
+   * detection is encoded to JPEG and pushed. It costs more bandwidth than
+   * fragmented MP4 and carries no audio, so low-latency HLS or WebRTC is the
+   * natural upgrade — but this is reliable today, which matters more for a
+   * dashboard grid.
+   */
+  private async streamMjpeg(
+    cameraId: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const worker = this.opts.cameras.getWorker(cameraId);
+    if (!worker) {
+      sendJson(res, 404, { error: 'no such camera' });
+      return;
+    }
+
+    const fps = Math.min(Math.max(Number(new URL(req.url ?? '', 'http://x').searchParams.get('fps') ?? 4), 1), 15);
+    res.writeHead(200, {
+      'content-type': `multipart/x-mixed-replace; boundary=${MJPEG_BOUNDARY}`,
+      'cache-control': 'no-store',
+      connection: 'close',
+    });
+
+    let closed = false;
+    let lastFrameAt = -1;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const interval = 1000 / fps;
+    while (!closed && !res.destroyed) {
+      const frame = worker.getLatestFrame();
+      // Skip if the pipeline has not produced anything new: re-encoding the
+      // same frame would waste CPU on every connected viewer.
+      if (frame && frame.at !== lastFrameAt) {
+        lastFrameAt = frame.at;
+        try {
+          const jpeg = await encodeJpeg({
+            ffmpegPath: this.opts.config.ffmpegPath,
+            rgb: frame.rgb,
+            width: frame.width,
+            height: frame.height,
+            quality: 6,
+          });
+          if (closed || res.destroyed) break;
+          res.write(
+            `--${MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`,
+          );
+          // Respect backpressure: without this a slow client would make the
+          // server buffer frames without limit.
+          const flushed = res.write(jpeg);
+          res.write('\r\n');
+          if (!flushed) await once(res, 'drain');
+        } catch (err) {
+          this.opts.log.debug(`mjpeg encode failed: ${(err as Error).message}`);
+        }
+      }
+      await delay(interval);
+    }
+    res.end();
+  }
+
+  private async getEventMedia(
+    eventId: string,
+    kind: 'clip' | 'snapshot',
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const event = this.opts.store.getEvent(eventId);
+    const file = kind === 'clip' ? event?.clipPath : event?.snapshotPath;
+    if (!event || !file) {
+      sendJson(res, 404, { error: `no ${kind} for this event` });
+      return;
+    }
+    await serveFile(file, kind === 'clip' ? 'video/mp4' : 'image/jpeg', req, res, this.opts.log);
+  }
+
+  /** Persist zones drawn in the UI back to config.yaml.
+   *
+   *  Writing them to the YAML rather than a database keeps the config the
+   *  single source of truth: what you see in the file is what the system runs. */
+  private async saveZones(
+    cameraId: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const camera = this.opts.config.cameras.find((c) => c.id === cameraId);
+    if (!camera) {
+      sendJson(res, 404, { error: 'no such camera' });
+      return;
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      sendJson(res, 400, { error: 'body must be JSON' });
+      return;
+    }
+    const zones = (body as { zones?: unknown })?.zones;
+    if (!Array.isArray(zones)) {
+      sendJson(res, 400, { error: 'expected { zones: [...] }' });
+      return;
+    }
+
+    camera.zones = zones as typeof camera.zones;
+    await saveConfig(this.opts.configFile, this.opts.config);
+
+    const worker = this.opts.cameras.getWorker(cameraId);
+    worker?.updateConfig(camera, this.opts.config.motion);
+    this.opts.log.info(`zones updated for ${cameraId} (${zones.length})`);
+    sendJson(res, 200, { ok: true, zones: camera.zones });
+  }
+
+  private async handlePluginRoute(
+    route: string,
+    url: URL,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const rest = route.slice('/api/plugins/'.length);
+    const slash = rest.indexOf('/');
+    const pluginId = slash === -1 ? rest : rest.slice(0, slash);
+    const subPath = slash === -1 ? '/' : rest.slice(slash);
+
+    const match = this.opts.plugins
+      .getRoutes()
+      .find((r) => r.pluginId === pluginId && r.path === subPath && r.method === req.method);
+    if (!match) {
+      sendJson(res, 404, { error: 'no such plugin route' });
+      return;
+    }
+
+    let body: unknown;
+    if (req.method === 'POST') {
+      const raw = await readBody(req);
+      try {
+        body = raw ? JSON.parse(raw) : undefined;
+      } catch {
+        body = raw;
+      }
+    }
+
+    const result = await match.handler({
+      path: subPath,
+      query: Object.fromEntries(url.searchParams),
+      body,
+    });
+    const status = result.status ?? 200;
+    if (result.contentType && typeof result.body !== 'object') {
+      res.writeHead(status, { 'content-type': result.contentType });
+      res.end(String(result.body));
+    } else {
+      sendJson(res, status, result.body);
+    }
+  }
+
+  /** Serve the built web UI, falling back to index.html so client-side
+   *  routing works on a deep link. */
+  private async serveStatic(route: string, res: http.ServerResponse): Promise<void> {
+    const webDir = this.opts.webDir!;
+    const rel = route === '/' ? 'index.html' : route.replace(/^\/+/, '');
+    const resolved = path.resolve(webDir, rel);
+    // Reject anything that escapes the web directory.
+    if (!resolved.startsWith(path.resolve(webDir))) {
+      sendJson(res, 403, { error: 'forbidden' });
+      return;
+    }
+    try {
+      const body = await readFile(resolved);
+      res.writeHead(200, { 'content-type': contentTypeFor(resolved) });
+      res.end(body);
+    } catch {
+      try {
+        const index = await readFile(path.join(webDir, 'index.html'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(index);
+      } catch {
+        sendJson(res, 404, {
+          error: 'web UI is not built. Run: npm run web:build',
+        });
+      }
+    }
+  }
+
+  async stop(): Promise<void> {
+    for (const client of this.clients) {
+      try {
+        client.close();
+      } catch {
+        // Already gone.
+      }
+    }
+    this.clients.clear();
+    this.wss?.close();
+    await new Promise<void>((resolve) => {
+      if (!this.server) return resolve();
+      this.server.close(() => resolve());
+      // An open MJPEG stream would otherwise hold the server open forever.
+      this.server.closeAllConnections?.();
+    });
+  }
+}
+
+/**
+ * Serve a file with Range support.
+ *
+ * Browsers issue a ranged request for mp4 playback and seeking; without this
+ * the video element either refuses to play or cannot scrub.
+ */
+async function serveFile(
+  file: string,
+  contentType: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  log: Logger,
+): Promise<void> {
+  let size: number;
+  try {
+    size = (await stat(file)).size;
+  } catch {
+    sendJson(res, 404, { error: 'file missing from disk' });
+    return;
+  }
+
+  const range = req.headers.range;
+  if (!range) {
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-length': size,
+      'accept-ranges': 'bytes',
+    });
+    createReadStream(file).pipe(res);
+    return;
+  }
+
+  const m = /bytes=(\d*)-(\d*)/.exec(range);
+  const start = m?.[1] ? Number(m[1]) : 0;
+  const end = m?.[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  if (!Number.isFinite(start) || start > end || start >= size) {
+    res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
+    return;
+  }
+
+  res.writeHead(206, {
+    'content-type': contentType,
+    'content-length': end - start + 1,
+    'content-range': `bytes ${start}-${end}/${size}`,
+    'accept-ranges': 'bytes',
+  });
+  const stream = createReadStream(file, { start, end });
+  stream.on('error', (err) => {
+    log.debug(`range read failed: ${err.message}`);
+    res.end();
+  });
+  stream.pipe(res);
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const json = JSON.stringify(body, null, 2);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(json),
+  });
+  res.end(json);
+}
+
+function send(socket: WebSocket, event: string, payload: unknown): void {
+  try {
+    socket.send(JSON.stringify({ event, payload }));
+  } catch {
+    // Socket closed between accept and first write.
+  }
+}
+
+function readBody(req: http.IncomingMessage, limit = 1_000_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > limit) {
+        reject(new Error('request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Keys whose values must never reach a browser.
+ *
+ * `pin` and `pincode` are here because a HomeKit pairing code is a credential,
+ * not a setting: anyone who can read it can pair with the bridge and watch
+ * every camera on it. That is not obvious from the name, which is exactly why
+ * it is worth stating.
+ */
+const SECRET_KEY_PATTERN = /pass|secret|token|key|credential|pin|auth|salt|cookie/i;
+
+/** Replace anything that looks like a secret before config reaches a client.
+ *  Exported so the redaction rules can be regression-tested directly. */
+export function redactOptions(options: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (SECRET_KEY_PATTERN.test(key)) {
+      out[key] = '***';
+    } else if (typeof value === 'string') {
+      // Credentials embedded in a URL, for any scheme — rtsp, mqtt, http.
+      out[key] = value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1***:***@');
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      // Nested blocks are redacted too; a stream list or a sub-object would
+      // otherwise sail straight past the key check above.
+      out[key] = redactOptions(value as Record<string, unknown>);
+    } else if (Array.isArray(value)) {
+      out[key] = value.map((entry) =>
+        entry && typeof entry === 'object'
+          ? redactOptions(entry as Record<string, unknown>)
+          : typeof entry === 'string'
+            ? entry.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1***:***@')
+            : entry,
+      );
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function contentTypeFor(file: string): string {
+  const ext = path.extname(file).toLowerCase();
+  const types: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.map': 'application/json; charset=utf-8',
+  };
+  return types[ext] ?? 'application/octet-stream';
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function once(emitter: http.ServerResponse, event: string): Promise<void> {
+  return new Promise((resolve) => emitter.once(event, () => resolve()));
+}

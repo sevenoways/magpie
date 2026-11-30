@@ -1,0 +1,181 @@
+import { useMemo, useState } from 'react';
+import {
+  api,
+  formatClock,
+  relativeTime,
+  type CameraSummary,
+  type DetectionEvent,
+} from '../api';
+
+interface Props {
+  events: DetectionEvent[];
+  cameras: CameraSummary[];
+}
+
+/**
+ * Event review: a filterable list, with the selected event's clip beside it.
+ *
+ * Modelled on how you actually use an NVR after something happens — you do not
+ * scrub twelve hours of footage, you look at the handful of moments the system
+ * flagged and watch those. The list is the primary interface; continuous
+ * footage is the fallback, not the default.
+ */
+export function EventReview({ events, cameras }: Props): JSX.Element {
+  const [cameraFilter, setCameraFilter] = useState('');
+  const [labelFilter, setLabelFilter] = useState('');
+  const [selectedId, setSelectedId] = useState<string>();
+
+  const labels = useMemo(
+    () => [...new Set(events.map((e) => e.label))].sort(),
+    [events],
+  );
+
+  const filtered = useMemo(
+    () =>
+      events.filter(
+        (event) =>
+          (!cameraFilter || event.cameraId === cameraFilter) &&
+          (!labelFilter || event.label === labelFilter),
+      ),
+    [events, cameraFilter, labelFilter],
+  );
+
+  // Fall back to the newest event rather than showing an empty pane, and
+  // recover gracefully if the selected event scrolls out of the live window.
+  const selected = filtered.find((e) => e.id === selectedId) ?? filtered[0];
+
+  const cameraName = (id: string): string => cameras.find((c) => c.id === id)?.name ?? id;
+
+  return (
+    <div className="split">
+      <section className="panel">
+        <div className="panel-head">
+          <h2>Events</h2>
+          <span className="count">{filtered.length}</span>
+          <div className="filters">
+            <select
+              value={cameraFilter}
+              onChange={(e) => setCameraFilter(e.target.value)}
+              aria-label="Filter by camera"
+            >
+              <option value="">All cameras</option>
+              {cameras.map((camera) => (
+                <option key={camera.id} value={camera.id}>
+                  {camera.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={labelFilter}
+              onChange={(e) => setLabelFilter(e.target.value)}
+              aria-label="Filter by object"
+            >
+              <option value="">Anything</option>
+              {labels.map((label) => (
+                <option key={label} value={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="empty">
+            <strong>No events yet</strong>
+            Events appear here once an object is detected in a watched zone.
+          </div>
+        ) : (
+          <div className="events">
+            {filtered.map((event) => (
+              <button
+                key={event.id}
+                type="button"
+                className="event"
+                aria-selected={selected?.id === event.id}
+                onClick={() => setSelectedId(event.id)}
+              >
+                {event.hasSnapshot ? (
+                  <img
+                    className="event-thumb"
+                    src={api.eventSnapshotUrl(event.id)}
+                    alt=""
+                    loading="lazy"
+                  />
+                ) : (
+                  <span className="event-thumb" aria-hidden="true" />
+                )}
+                <span>
+                  <span className="event-title">
+                    <span className="event-label">{event.label}</span>
+                    <span className="score">{Math.round(event.topScore * 100)}%</span>
+                    {event.zones.map((zone) => (
+                      <span key={zone} className="badge">
+                        {zone}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="event-sub">
+                    {cameraName(event.cameraId)} · {relativeTime(event.startedAt)}
+                    {event.endedAt
+                      ? ` · ${Math.max(1, Math.round((event.endedAt - event.startedAt) / 1000))}s`
+                      : ' · ongoing'}
+                  </span>
+                </span>
+                <span className="camera-meta">
+                  {event.hasClip ? <span className="badge">Clip</span> : null}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>{selected ? `${selected.label} on ${cameraName(selected.cameraId)}` : 'Nothing selected'}</h2>
+        </div>
+
+        {!selected ? (
+          <div className="empty">Select an event to review it.</div>
+        ) : (
+          <>
+            {selected.hasClip ? (
+              <video
+                className="player"
+                // Keying by id forces the element to reload when the selection
+                // changes; without it the browser keeps playing the old clip.
+                key={selected.id}
+                src={api.eventClipUrl(selected.id)}
+                controls
+                preload="metadata"
+                poster={selected.hasSnapshot ? api.eventSnapshotUrl(selected.id) : undefined}
+              />
+            ) : selected.hasSnapshot ? (
+              <img className="player" src={api.eventSnapshotUrl(selected.id)} alt="" />
+            ) : (
+              <div className="empty">
+                <strong>No media for this event</strong>
+                A clip is cut once the event ends. If recording is off, only
+                snapshots are kept.
+              </div>
+            )}
+
+            <dl className="kv">
+              <dt>Started</dt>
+              <dd>{formatClock(selected.startedAt)}</dd>
+              <dt>Ended</dt>
+              <dd>{selected.endedAt ? formatClock(selected.endedAt) : 'ongoing'}</dd>
+              <dt>Confidence</dt>
+              <dd>{(selected.topScore * 100).toFixed(1)}%</dd>
+              <dt>Zones</dt>
+              <dd>{selected.zones.length ? selected.zones.join(', ') : 'none'}</dd>
+              <dt>Event id</dt>
+              <dd style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{selected.id}</dd>
+            </dl>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

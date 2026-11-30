@@ -1,0 +1,17 @@
+{
+  "name": "@vigil/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "dependencies": {
+    "@vigil/sdk": "0.1.0",
+    "@vigil/pipeline": "0.1.0",
+    "ws": "^8.18.0",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13"
+  }
+}
