@@ -19,7 +19,7 @@ pipeline already produces h264 that can be fragmented without re-encoding.
 **A proper timeline.** Segments and their times are already in the database and
 exposed at `/api/cameras/:id/segments`, but nothing in the UI consumes them.
 Continuous scrubbing with event markers is the one thing an NVR is expected to
-have that Vigil currently does not.
+have that Magpie currently does not.
 
 ## Worth doing
 
@@ -47,7 +47,7 @@ camera covers both a near doorway and a distant street.
 - **Two-way talk** for doorbell cameras.
 - **PTZ control** — the `PanTiltZoom` interface is defined in the SDK but no
   plugin implements it.
-- **Authentication and TLS.** Required before Vigil is exposed beyond a trusted
+- **Authentication and TLS.** Required before Magpie is exposed beyond a trusted
   LAN. Currently the honest answer is "put it behind a reverse proxy".
 - **Face and licence-plate recognition.** Both carry real privacy and, in some
   jurisdictions, legal implications. Worth building deliberately, with the

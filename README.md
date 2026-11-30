@@ -1,4 +1,4 @@
-# Vigil
+# Magpie
 
 A local-first NVR and camera integration platform. Motion-gated AI object
 detection, 24/7 recording with object-aware retention, a plugin core, and
@@ -39,7 +39,7 @@ Honest summary of what is proven and what is not:
 
 ### Security posture
 
-Vigil has **no authentication**. It assumes a trusted LAN. Do not expose port
+Magpie has **no authentication**. It assumes a trusted LAN. Do not expose port
 8080 to the internet without a reverse proxy handling auth and TLS.
 
 Secrets belong in `config/config.local.yaml`, which is gitignored — see
@@ -98,7 +98,7 @@ cameras:
       sub: rtsp://user:pass@192.168.1.50:554/Streaming/Channels/102
 ```
 
-…or name a vendor preset and let Vigil build them:
+…or name a vendor preset and let Magpie build them:
 
 ```yaml
 cameras:
@@ -114,7 +114,7 @@ cameras:
 Presets: `hikvision`, `dahua`, `amcrest`, `reolink`, `unifi`, `tapo`, `wyze`,
 `generic`. If yours isn't listed, set `mainPath` and `subPath` explicitly.
 
-**Give Vigil the substream for detection if your camera has one.** Running
+**Give Magpie the substream for detection if your camera has one.** Running
 inference on a 4K main stream costs enormously more and detects nothing extra,
 because the model downscales to its own input size regardless.
 
@@ -137,11 +137,11 @@ Move the resulting `yolov8n.onnx` into `models/` and restart.
 
 > **Licensing matters here.** Ultralytics YOLOv8 is **AGPL-3.0**, not a
 > permissive licence. Fine for personal use at home; incompatible with shipping
-> Vigil inside a closed product. Permissively licensed alternatives that export
+> Magpie inside a closed product. Permissively licensed alternatives that export
 > to ONNX and work with this decoder are YOLOX and RTMDet, both Apache-2.0.
-> Vigil's own code is MIT.
+> Magpie's own code is MIT.
 
-Without a model, Vigil still runs: you get motion detection, recording and live
+Without a model, Magpie still runs: you get motion detection, recording and live
 view, just no object labels.
 
 ### Testing the event pipeline without a model
@@ -159,14 +159,14 @@ Point the MQTT plugin at your broker:
 plugins:
   mqtt-ha:
     url: mqtt://homeassistant.local:1883
-    username: vigil
+    username: magpie
     password: changeme
 ```
 
 Entities appear in Home Assistant on their own through MQTT discovery — no YAML
 on the HA side. Per camera you get a motion sensor, one occupancy sensor per
 tracked label, a status diagnostic, and a JSON event topic
-(`vigil/<camera>/events`) carrying label, score and zones together. That last
+(`magpie/<camera>/events`) carrying label, score and zones together. That last
 one is usually what you want for automations: it lets a template act on
 "person in driveway" directly instead of correlating separate entities.
 
@@ -184,7 +184,7 @@ Disabled by default because publishing a bridge announces itself on your local
 network, which should be a deliberate choice. Cameras appear as one bridge, so
 a single pairing covers all of them.
 
-There is no default pairing code. Vigil refuses to publish the bridge until you
+There is no default pairing code. Magpie refuses to publish the bridge until you
 set one, and rejects the runs HomeKit itself forbids, because a code shipped in
 the repository would be the same in every copy — and holding it is enough to
 pair and watch every camera. Motion sensors and snapshots are the solid
@@ -235,7 +235,7 @@ Two deliberate rules. Lists replace rather than append, because otherwise you
 could never shorten `detect.labels` from the local file. And the zone editor
 edits only the `zones` key of the one camera it changed, in place, so it
 preserves your comments and can never copy a secret out of the local file into
-the tracked one. Vigil logs which paths the local file overrode, never their
+the tracked one. Magpie logs which paths the local file overrode, never their
 values.
 
 ## Architecture
@@ -292,13 +292,13 @@ use it alongside `npm run serve` when working on the UI.
 
 ## Writing a plugin
 
-A directory under `plugins/` with a `package.json` carrying a `vigil.plugin`
+A directory under `plugins/` with a `package.json` carrying a `magpie.plugin`
 entry is discovered automatically. Export a factory as default:
 
 ```ts
-import { DeviceInterface, type PluginHost, type VigilPlugin } from '@vigil/sdk';
+import { DeviceInterface, type PluginHost, type MagpiePlugin } from '@magpie/sdk';
 
-class MyPlugin implements VigilPlugin {
+class MyPlugin implements MagpiePlugin {
   readonly id = 'my-plugin';
   readonly name = 'My Plugin';
 
@@ -312,7 +312,7 @@ class MyPlugin implements VigilPlugin {
   }
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new MyPlugin();
 }
 ```

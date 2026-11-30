@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
-import type { Logger } from '@vigil/sdk';
+import type { Logger } from '@magpie/sdk';
 
 /** ffmpeg with stdin closed and both output streams piped. Spelling this out
  *  keeps the `stdio` array and the child's type from drifting apart. */
@@ -27,7 +27,7 @@ const STDERR_TAIL_LINES = 20;
  * A supervised ffmpeg process.
  *
  * Cameras go offline, networks blip, and ffmpeg exits. Every long-lived ffmpeg
- * in Vigil goes through here so recovery behaviour is written once and the
+ * in Magpie goes through here so recovery behaviour is written once and the
  * backoff cannot be forgotten at a call site.
  */
 export class SupervisedFfmpeg extends EventEmitter {

@@ -5,8 +5,8 @@ import {
   type DeviceDescriptor,
   type Logger,
   type PluginHost,
-  type VigilPlugin,
-} from '@vigil/sdk';
+  type MagpiePlugin,
+} from '@magpie/sdk';
 import { HomeKitStream, type SessionInfo, type StreamRequest, type StreamOptions } from './streaming.js';
 
 interface HomeKitSettings {
@@ -80,7 +80,7 @@ interface HapBridge extends HapAccessory {
  * implemented (see streaming.ts) but has not been verified against a real Home
  * app from this machine, so treat the first pairing as a test.
  */
-class HomeKitPlugin implements VigilPlugin {
+class HomeKitPlugin implements MagpiePlugin {
   readonly id = 'homekit';
   readonly name = 'HomeKit';
 
@@ -114,7 +114,7 @@ class HomeKitPlugin implements VigilPlugin {
     }
 
     const hap = this.hap;
-    const bridgeName = this.settings.bridgeName ?? 'Vigil';
+    const bridgeName = this.settings.bridgeName ?? 'Magpie';
 
     // There is deliberately no default pairing code. A shipped default is in
     // every copy of this repository, and anyone holding it can pair with the
@@ -144,13 +144,13 @@ class HomeKitPlugin implements VigilPlugin {
       hap.HAPStorage.setCustomStoragePath(persistDir);
     } catch (err) {
       // Not fatal: hap-nodejs falls back to its own default location. Pairings
-      // still work, they are just stored outside Vigil's data directory.
+      // still work, they are just stored outside Magpie's data directory.
       host.log.warn(
         `could not use ${persistDir} for HomeKit pairing state: ${(err as Error).message}`,
       );
     }
 
-    this.bridge = new hap.Bridge(bridgeName, hap.uuid.generate(`vigil:bridge:${bridgeName}`));
+    this.bridge = new hap.Bridge(bridgeName, hap.uuid.generate(`magpie:bridge:${bridgeName}`));
 
     for (const camera of cameras) {
       try {
@@ -190,7 +190,7 @@ class HomeKitPlugin implements VigilPlugin {
         id: 'homekit-bridge',
         name: bridgeName,
         interfaces: [DeviceInterface.Bridge],
-        manufacturer: 'Vigil',
+        manufacturer: 'Magpie',
         model: 'HomeKit Bridge',
       },
     ];
@@ -199,7 +199,7 @@ class HomeKitPlugin implements VigilPlugin {
 
   private addCamera(cameraId: string, name: string): void {
     const hap = this.hap!;
-    const accessory = new hap.Accessory(name, hap.uuid.generate(`vigil:camera:${cameraId}`));
+    const accessory = new hap.Accessory(name, hap.uuid.generate(`magpie:camera:${cameraId}`));
     accessory.category = hap.Categories.CAMERA ?? 17;
 
     const MotionSensor = hap.Service.MotionSensor;
@@ -468,6 +468,6 @@ function deriveMac(seed: string): string {
   return bytes.join(':').toUpperCase();
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new HomeKitPlugin();
 }

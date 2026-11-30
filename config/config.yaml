@@ -1,4 +1,4 @@
-# Vigil configuration.
+# Magpie configuration.
 #
 # Cameras inherit the top-level motion / detect / record blocks; anything set
 # inside a camera overrides just those keys for that camera.
@@ -119,9 +119,9 @@ plugins:
     # Set this to enable the Home Assistant bridge. Entities appear in HA on
     # their own via MQTT discovery; no YAML needed on the HA side.
     # url: mqtt://homeassistant.local:1883
-    # username: vigil
+    # username: magpie
     # password: changeme
-    topicPrefix: vigil
+    topicPrefix: magpie
     discoveryPrefix: homeassistant
     publishSnapshots: false
 
@@ -129,7 +129,7 @@ plugins:
     # Disabled by default: publishing a HomeKit bridge announces itself on your
     # local network, which should be a deliberate choice rather than a default.
     enabled: false
-    bridgeName: Vigil
+    bridgeName: Magpie
     # Required, and deliberately not supplied: a pairing code shipped in the
     # repository would be the same one in every copy, and anyone holding it can
     # pair with the bridge and watch every camera. Pick eight digits of your

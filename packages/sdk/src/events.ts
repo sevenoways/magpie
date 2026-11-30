@@ -49,7 +49,7 @@ export interface CameraStateEvent {
 /** Everything the core can emit. Plugins and the web UI both subscribe to this
  *  single typed bus, so there is exactly one place to look when wiring a new
  *  integration. */
-export interface VigilEvents {
+export interface MagpieEvents {
   'camera.state': CameraStateEvent;
   'camera.motion': MotionEvent;
   'detection.raw': { cameraId: string; results: ObjectDetectionResult[]; at: number };
@@ -61,4 +61,4 @@ export interface VigilEvents {
   'log': { level: 'debug' | 'info' | 'warn' | 'error'; scope: string; message: string; at: number };
 }
 
-export type VigilEventName = keyof VigilEvents;
+export type MagpieEventName = keyof MagpieEvents;

@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODELS_DIR = path.join(ROOT, 'models');
 
 const HELP = `
-Vigil needs an ONNX object-detection model in models/.
+Magpie needs an ONNX object-detection model in models/.
 
 Option 1 — export one yourself (recommended, and the only route that is
 reproducible). Needs Python:
@@ -39,7 +39,7 @@ Option 2 — download from a URL you trust:
 
 Licensing, which genuinely matters here: Ultralytics YOLOv8 is AGPL-3.0, not a
 permissive licence. That is fine for personal use at home, but it is
-incompatible with shipping Vigil as a closed product. Permissively licensed
+incompatible with shipping Magpie as a closed product. Permissively licensed
 alternatives that export to ONNX and work with this decoder with little or no
 change include YOLOX (Apache-2.0) and the MMDetection RTMDet models
 (Apache-2.0). Set plugins["detect-onnx"].model in config.yaml to whichever you
@@ -81,7 +81,7 @@ async function main() {
   console.log(`downloading ${url}`);
   const response = await fetch(url, {
     redirect: 'follow',
-    headers: { 'user-agent': 'vigil-setup/0.1' },
+    headers: { 'user-agent': 'magpie-setup/0.1' },
   });
   if (!response.ok || !response.body) {
     console.error(`download failed: HTTP ${response.status} ${response.statusText}`);

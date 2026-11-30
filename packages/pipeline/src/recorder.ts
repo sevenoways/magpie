@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readdir, stat, unlink, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { Logger, RecordConfig } from '@vigil/sdk';
+import type { Logger, RecordConfig } from '@magpie/sdk';
 import { SupervisedFfmpeg, recordStreamArgs } from './ffmpeg.js';
 
 /** Segment filenames are written by ffmpeg's strftime and parsed back to get a

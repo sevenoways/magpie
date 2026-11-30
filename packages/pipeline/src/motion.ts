@@ -1,5 +1,5 @@
-import type { BoundingBox, MotionConfig, Zone } from '@vigil/sdk';
-import { pointInPolygon } from '@vigil/sdk';
+import type { BoundingBox, MotionConfig, Zone } from '@magpie/sdk';
+import { pointInPolygon } from '@magpie/sdk';
 
 /**
  * Cell size for region grouping, in motion-grid pixels.

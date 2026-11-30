@@ -6,7 +6,7 @@ export default defineConfig({
   server: {
     port: 5273,
     // During development the UI runs on its own port, so API and WebSocket
-    // calls are proxied to the Vigil server rather than hard-coding an origin
+    // calls are proxied to the Magpie server rather than hard-coding an origin
     // into the client.
     proxy: {
       '/api': { target: 'http://localhost:8080', changeOrigin: true },

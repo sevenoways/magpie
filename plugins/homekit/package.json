@@ -1,16 +1,16 @@
 {
-  "name": "@vigil/plugin-homekit",
+  "name": "@magpie/plugin-homekit",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "HomeKit bridge with motion, snapshots and streaming",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "vigil": {
+  "magpie": {
     "plugin": "./dist/index.js"
   },
   "dependencies": {
-    "@vigil/sdk": "0.1.0",
+    "@magpie/sdk": "0.1.0",
     "hap-nodejs": "^1.2.0"
   }
 }

@@ -1,6 +1,6 @@
 # Architecture
 
-Why Vigil is built the way it is. The decisions that were actually load-bearing,
+Why Magpie is built the way it is. The decisions that were actually load-bearing,
 and the ones that were deliberately deferred.
 
 ## The borrowing, specifically
@@ -21,7 +21,7 @@ camera brands, detector vendors and smart-home ecosystems becomes unmaintainable
 So the core knows none of it: it hosts plugins and routes events, and a plugin
 declares what its devices can do.
 
-Vigil takes the cost model from the first and the coupling model from the
+Magpie takes the cost model from the first and the coupling model from the
 second. In practice this meant the HomeKit bridge was written without touching
 the camera pipeline at all, and the detector can be swapped without the core
 knowing.
@@ -139,7 +139,7 @@ should register as in the driveway, not in whatever is behind their head.
 
 ### node:sqlite, not better-sqlite3
 
-Node ships SQLite now, so Vigil has no native build step at all. For software
+Node ships SQLite now, so Magpie has no native build step at all. For software
 destined for somebody's home server rather than a controlled container, "npm
 install just works, with no compiler" is worth more than the marginal
 performance of the native binding.
@@ -246,7 +246,7 @@ existing rule would have caught it.
 - **ONVIF discovery.** Vendor presets cover most of the benefit for a fraction
   of the work.
 - **WebRTC.** Real work, and MJPEG is adequate for a dashboard.
-- **Authentication.** Vigil assumes a trusted LAN. Putting it on the internet
+- **Authentication.** Magpie assumes a trusted LAN. Putting it on the internet
   without a reverse proxy doing auth would be a mistake, and shipping a
   half-built login screen would imply otherwise.
 

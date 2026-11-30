@@ -1,4 +1,4 @@
-import type { Logger } from '@vigil/sdk';
+import type { Logger } from '@magpie/sdk';
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 } as const;
 export type LogLevel = keyof typeof LEVELS;
@@ -19,7 +19,7 @@ export class ConsoleLogger implements Logger {
 
   constructor(
     private level: LogLevel = 'info',
-    private readonly scope = 'vigil',
+    private readonly scope = 'magpie',
   ) {}
 
   setLevel(level: LogLevel): void {

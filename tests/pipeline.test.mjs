@@ -562,19 +562,19 @@ test('hap-nodejs exposes the storage API the HomeKit plugin calls', async () => 
 test('localConfigPath sits beside the main file', () => {
   // Compared with path.join so the test does not care which separator the
   // platform uses.
-  const main = path.join('srv', 'vigil', 'config', 'config.yaml');
-  assert.equal(localConfigPath(main), path.resolve(path.join('srv', 'vigil', 'config', 'config.local.yaml')));
+  const main = path.join('srv', 'magpie', 'config', 'config.yaml');
+  assert.equal(localConfigPath(main), path.resolve(path.join('srv', 'magpie', 'config', 'config.local.yaml')));
   assert.ok(localConfigPath(path.join('config', 'config.yml')).endsWith('config.local.yaml'));
 });
 
 test('mergeLayers merges a plugin key without discarding its siblings', () => {
   const out = mergeLayers(
-    { plugins: { homekit: { enabled: true, bridgeName: 'Vigil', port: 51826 } } },
+    { plugins: { homekit: { enabled: true, bridgeName: 'Magpie', port: 51826 } } },
     { plugins: { homekit: { pincode: '842-19-736' } } },
   );
   assert.deepEqual(out.plugins.homekit, {
     enabled: true,
-    bridgeName: 'Vigil',
+    bridgeName: 'Magpie',
     port: 51826,
     pincode: '842-19-736',
   });

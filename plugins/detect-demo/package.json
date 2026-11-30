@@ -1,15 +1,15 @@
 {
-  "name": "@vigil/plugin-detect-demo",
+  "name": "@magpie/plugin-detect-demo",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Synthetic detector for testing the event pipeline without a model",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "vigil": {
+  "magpie": {
     "plugin": "./dist/index.js"
   },
   "dependencies": {
-    "@vigil/sdk": "0.1.0"
+    "@magpie/sdk": "0.1.0"
   }
 }

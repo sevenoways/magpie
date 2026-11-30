@@ -4,15 +4,15 @@ import {
   type DeviceDescriptor,
   type Logger,
   type PluginHost,
-  type VigilPlugin,
-} from '@vigil/sdk';
+  type MagpiePlugin,
+} from '@magpie/sdk';
 
 interface MqttSettings {
   /** Broker URL, e.g. mqtt://homeassistant.local:1883 */
   url?: string;
   username?: string;
   password?: string;
-  /** Topic prefix for Vigil's own topics. */
+  /** Topic prefix for Magpie's own topics. */
   topicPrefix?: string;
   /** Prefix Home Assistant watches for MQTT discovery. Only change this if
    *  you changed it in HA too. */
@@ -45,18 +45,18 @@ interface MqttModule {
  *
  * Uses MQTT discovery so entities appear in Home Assistant on their own, with
  * no YAML to write on the HA side. That is the whole appeal of Frigate's HA
- * integration and it is worth matching: you point Vigil at your broker and the
+ * integration and it is worth matching: you point Magpie at your broker and the
  * cameras simply turn up, grouped per device, with motion and per-label
  * occupancy sensors already wired.
  */
-class MqttHaPlugin implements VigilPlugin {
+class MqttHaPlugin implements MagpiePlugin {
   readonly id = 'mqtt-ha';
   readonly name = 'Home Assistant (MQTT)';
 
   private client?: MqttClient;
   private log!: Logger;
   private settings!: MqttSettings;
-  private prefix = 'vigil';
+  private prefix = 'magpie';
   private discoveryPrefix = 'homeassistant';
   private labels: string[] = [];
   private devices: DeviceDescriptor[] = [];
@@ -68,7 +68,7 @@ class MqttHaPlugin implements VigilPlugin {
   async onLoad(host: PluginHost): Promise<void> {
     this.log = host.log;
     this.settings = host.settings as MqttSettings;
-    this.prefix = this.settings.topicPrefix ?? 'vigil';
+    this.prefix = this.settings.topicPrefix ?? 'magpie';
     this.discoveryPrefix = this.settings.discoveryPrefix ?? 'homeassistant';
     this.labels = this.settings.labels ?? host.config.detect.labels;
 
@@ -96,7 +96,7 @@ class MqttHaPlugin implements VigilPlugin {
       // stuck at its last value forever.
       will: { topic: availability, payload: 'offline', qos: 1, retain: true },
       reconnectPeriod: 5_000,
-      clientId: `vigil_${Math.random().toString(16).slice(2, 10)}`,
+      clientId: `magpie_${Math.random().toString(16).slice(2, 10)}`,
     });
 
     this.client.on('connect', () => {
@@ -214,9 +214,9 @@ class MqttHaPlugin implements VigilPlugin {
     for (const device of this.devices) {
       const nodeId = sanitise(device.id);
       const deviceBlock = {
-        identifiers: [`vigil_${nodeId}`],
+        identifiers: [`magpie_${nodeId}`],
         name: device.name,
-        manufacturer: 'Vigil',
+        manufacturer: 'Magpie',
         model: device.model ?? 'Camera',
         sw_version: '0.1.0',
       };
@@ -230,7 +230,7 @@ class MqttHaPlugin implements VigilPlugin {
       this.announce('binary_sensor', nodeId, 'motion', {
         ...common,
         name: 'Motion',
-        unique_id: `vigil_${nodeId}_motion`,
+        unique_id: `magpie_${nodeId}_motion`,
         state_topic: `${this.prefix}/${device.id}/motion`,
         payload_on: 'ON',
         payload_off: 'OFF',
@@ -242,7 +242,7 @@ class MqttHaPlugin implements VigilPlugin {
         this.announce('binary_sensor', nodeId, `${slug}_occupancy`, {
           ...common,
           name: `${titleCase(label)} detected`,
-          unique_id: `vigil_${nodeId}_${slug}_occupancy`,
+          unique_id: `magpie_${nodeId}_${slug}_occupancy`,
           state_topic: `${this.prefix}/${device.id}/${slug}/occupancy`,
           payload_on: 'ON',
           payload_off: 'OFF',
@@ -253,7 +253,7 @@ class MqttHaPlugin implements VigilPlugin {
       this.announce('sensor', nodeId, 'status', {
         ...common,
         name: 'Status',
-        unique_id: `vigil_${nodeId}_status`,
+        unique_id: `magpie_${nodeId}_status`,
         state_topic: `${this.prefix}/${device.id}/status`,
         // A diagnostic entity is tucked away in HA's device page rather than
         // cluttering the dashboard.
@@ -264,7 +264,7 @@ class MqttHaPlugin implements VigilPlugin {
         this.announce('camera', nodeId, 'snapshot', {
           ...common,
           name: 'Last detection',
-          unique_id: `vigil_${nodeId}_snapshot`,
+          unique_id: `magpie_${nodeId}_snapshot`,
           topic: `${this.prefix}/${device.id}/snapshot`,
           image_encoding: 'b64',
         });
@@ -293,9 +293,9 @@ class MqttHaPlugin implements VigilPlugin {
     objectId: string,
     payload: Record<string, unknown>,
   ): void {
-    const topic = `${this.discoveryPrefix}/${component}/vigil_${nodeId}/${objectId}/config`;
+    const topic = `${this.discoveryPrefix}/${component}/magpie_${nodeId}/${objectId}/config`;
     // Discovery messages are retained so HA picks them up whenever it starts,
-    // not only when Vigil happens to be connecting.
+    // not only when Magpie happens to be connecting.
     this.publish(topic, JSON.stringify(payload), true);
   }
 
@@ -329,6 +329,6 @@ function titleCase(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new MqttHaPlugin();
 }

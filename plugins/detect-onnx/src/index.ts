@@ -7,8 +7,8 @@ import {
   type ObjectDetectorInput,
   type ObjectDetectionResult,
   type PluginHost,
-  type VigilPlugin,
-} from '@vigil/sdk';
+  type MagpiePlugin,
+} from '@magpie/sdk';
 import { COCO_LABELS } from './coco.js';
 import { decodeYolo, letterbox } from './yolo.js';
 
@@ -71,7 +71,7 @@ function defaultProviders(): string[] {
  * ONNX Runtime object detector.
  *
  * Set up so that none of the three things that can be missing — the runtime
- * package, a GPU provider, or the model file — takes the system down. Vigil
+ * package, a GPU provider, or the model file — takes the system down. Magpie
  * without a detector is still a working motion-triggered NVR, so a detector
  * that cannot start should say exactly what to do about it and get out of the
  * way, not abort startup.
@@ -205,7 +205,7 @@ class OnnxDetector implements ObjectDetector {
   }
 }
 
-class OnnxDetectorPlugin implements VigilPlugin {
+class OnnxDetectorPlugin implements MagpiePlugin {
   readonly id = 'detect-onnx';
   readonly name = 'ONNX Object Detection';
 
@@ -268,6 +268,6 @@ class OnnxDetectorPlugin implements VigilPlugin {
   }
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new OnnxDetectorPlugin();
 }

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import type { Logger } from '@vigil/sdk';
+import type { Logger } from '@magpie/sdk';
 
 /**
  * ffmpeg-to-SRTP streaming for HomeKit.

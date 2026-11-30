@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { DetectionEvent, Logger } from '@vigil/sdk';
+import type { DetectionEvent, Logger } from '@magpie/sdk';
 
 export interface StoredEvent extends DetectionEvent {
   /** Path to the extracted clip, once one exists. */
@@ -38,7 +38,7 @@ interface EventRow {
 /**
  * Event and segment persistence.
  *
- * Uses node:sqlite, which ships with Node, so Vigil has no native build step
+ * Uses node:sqlite, which ships with Node, so Magpie has no native build step
  * at all — a genuine advantage over the usual better-sqlite3 route when the
  * target is somebody's home server rather than a controlled container.
  */
@@ -47,7 +47,7 @@ export class EventStore {
 
   constructor(dataDir: string, private readonly log: Logger) {
     mkdirSync(dataDir, { recursive: true });
-    const file = path.join(dataDir, 'vigil.db');
+    const file = path.join(dataDir, 'magpie.db');
     this.db = new DatabaseSync(file);
     // WAL lets the API read while the pipeline writes, which matters because
     // event writes land in bursts exactly when somebody is watching the UI.

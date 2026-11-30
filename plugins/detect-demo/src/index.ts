@@ -4,8 +4,8 @@ import {
   type ObjectDetectionResult,
   type ObjectDetectorInput,
   type PluginHost,
-  type VigilPlugin,
-} from '@vigil/sdk';
+  type MagpiePlugin,
+} from '@magpie/sdk';
 
 interface DemoSettings {
   /** Label to emit. */
@@ -74,7 +74,7 @@ class DemoDetector implements ObjectDetector {
   }
 }
 
-class DemoDetectorPlugin implements VigilPlugin {
+class DemoDetectorPlugin implements MagpiePlugin {
   readonly id = 'detect-demo';
   readonly name = 'Synthetic Detector (testing)';
 
@@ -95,7 +95,7 @@ class DemoDetectorPlugin implements VigilPlugin {
         id: this.deviceId,
         name: 'Synthetic Detector',
         interfaces: [DeviceInterface.ObjectDetector],
-        manufacturer: 'Vigil',
+        manufacturer: 'Magpie',
         model: 'testing only',
       },
     ]);
@@ -106,6 +106,6 @@ class DemoDetectorPlugin implements VigilPlugin {
   }
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new DemoDetectorPlugin();
 }

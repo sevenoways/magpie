@@ -1,16 +1,16 @@
 {
-  "name": "@vigil/plugin-detect-onnx",
+  "name": "@magpie/plugin-detect-onnx",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "YOLOv8 object detection via ONNX Runtime",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "vigil": {
+  "magpie": {
     "plugin": "./dist/index.js"
   },
   "dependencies": {
-    "@vigil/sdk": "0.1.0"
+    "@magpie/sdk": "0.1.0"
   },
   "optionalDependencies": {
     "onnxruntime-node": "^1.31.1"

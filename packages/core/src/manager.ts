@@ -7,9 +7,9 @@ import {
   type ObjectDetector,
   type StreamSpec,
   type VideoCamera,
-  type VigilConfig,
-} from '@vigil/sdk';
-import { CameraWorker, type CameraStatus, redact } from '@vigil/pipeline';
+  type MagpieConfig,
+} from '@magpie/sdk';
+import { CameraWorker, type CameraStatus, redact } from '@magpie/pipeline';
 import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { PluginManager } from './plugins.js';
@@ -33,7 +33,7 @@ export class CameraManager {
 
   constructor(
     private readonly opts: {
-      config: VigilConfig;
+      config: MagpieConfig;
       bus: EventBus;
       store: EventStore;
       plugins: PluginManager;

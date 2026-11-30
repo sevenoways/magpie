@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { BoundingBox, DetectionEvent, ObjectDetectionResult, Zone } from '@vigil/sdk';
-import { boxArea, boxInZone, centreDistance, iou } from '@vigil/sdk';
+import type { BoundingBox, DetectionEvent, ObjectDetectionResult, Zone } from '@magpie/sdk';
+import { boxArea, boxInZone, centreDistance, iou } from '@magpie/sdk';
 
 /** Minimum overlap for a detection to be considered the same object as an
  *  existing track. Low enough to survive a fast-moving person between frames,

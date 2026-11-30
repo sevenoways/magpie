@@ -57,7 +57,7 @@ export interface CameraConfig {
   zones?: Zone[];
 }
 
-export interface VigilConfig {
+export interface MagpieConfig {
   /** HTTP + WebSocket API port. */
   port: number;
   /** Where clips, snapshots and the event database live. */
@@ -74,7 +74,7 @@ export interface VigilConfig {
   plugins: Record<string, { enabled?: boolean } & Record<string, unknown>>;
 }
 
-export const DEFAULT_CONFIG: VigilConfig = {
+export const DEFAULT_CONFIG: MagpieConfig = {
   port: 8080,
   dataDir: './data',
   ffmpegPath: 'ffmpeg',

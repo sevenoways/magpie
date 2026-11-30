@@ -48,7 +48,7 @@ export function App(): JSX.Element {
       <header className="topbar">
         <span className="brand">
           <ShieldIcon />
-          Vigil
+          Magpie
         </span>
         <nav className="tabs">
           {TABS.map(({ id, label }) => (
@@ -79,7 +79,7 @@ export function App(): JSX.Element {
         {statusError && (
           <div className="banner" data-tone="error">
             <span>
-              Cannot reach the Vigil server. Is it running? Start it with{' '}
+              Cannot reach the Magpie server. Is it running? Start it with{' '}
               <code>npm run dev</code>.
             </span>
           </div>

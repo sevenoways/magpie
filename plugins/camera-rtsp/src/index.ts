@@ -4,8 +4,8 @@ import {
   type PluginHost,
   type StreamSpec,
   type VideoCamera,
-  type VigilPlugin,
-} from '@vigil/sdk';
+  type MagpiePlugin,
+} from '@magpie/sdk';
 
 /**
  * Per-camera options read from config.
@@ -72,7 +72,7 @@ class RtspCamera implements VideoCamera {
   }
 }
 
-class RtspCameraPlugin implements VigilPlugin {
+class RtspCameraPlugin implements MagpiePlugin {
   readonly id = 'camera-rtsp';
   readonly name = 'RTSP Cameras';
 
@@ -201,6 +201,6 @@ function titleCase(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-export default function createPlugin(): VigilPlugin {
+export default function createPlugin(): MagpiePlugin {
   return new RtspCameraPlugin();
 }

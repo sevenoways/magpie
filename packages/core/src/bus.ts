@@ -1,6 +1,6 @@
-import type { VigilEventName, VigilEvents } from '@vigil/sdk';
+import type { MagpieEventName, MagpieEvents } from '@magpie/sdk';
 
-type Handler<K extends VigilEventName> = (payload: VigilEvents[K]) => void;
+type Handler<K extends MagpieEventName> = (payload: MagpieEvents[K]) => void;
 
 /**
  * The single typed event bus.
@@ -12,9 +12,9 @@ type Handler<K extends VigilEventName> = (payload: VigilEvents[K]) => void;
  * means there is exactly one place to look when wiring up a new one.
  */
 export class EventBus {
-  private handlers = new Map<VigilEventName, Set<Handler<never>>>();
+  private handlers = new Map<MagpieEventName, Set<Handler<never>>>();
 
-  on<K extends VigilEventName>(event: K, handler: Handler<K>): () => void {
+  on<K extends MagpieEventName>(event: K, handler: Handler<K>): () => void {
     let set = this.handlers.get(event);
     if (!set) {
       set = new Set();
@@ -26,7 +26,7 @@ export class EventBus {
     };
   }
 
-  emit<K extends VigilEventName>(event: K, payload: VigilEvents[K]): void {
+  emit<K extends MagpieEventName>(event: K, payload: MagpieEvents[K]): void {
     const set = this.handlers.get(event);
     if (!set) return;
     // Copy before iterating: a handler that unsubscribes itself would
@@ -43,7 +43,7 @@ export class EventBus {
     }
   }
 
-  listenerCount(event: VigilEventName): number {
+  listenerCount(event: MagpieEventName): number {
     return this.handlers.get(event)?.size ?? 0;
   }
 }

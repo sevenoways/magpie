@@ -10,7 +10,7 @@ import type {
   RecordConfig,
   StreamSpec,
   Zone,
-} from '@vigil/sdk';
+} from '@magpie/sdk';
 import { FrameAssembler } from './frames.js';
 import { MotionDetector, regionsIntersectZones } from './motion.js';
 import { ObjectTracker } from './tracker.js';

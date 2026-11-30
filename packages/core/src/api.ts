@@ -3,8 +3,8 @@ import { createReadStream } from 'node:fs';
 import { stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Logger, VigilConfig, VigilEventName } from '@vigil/sdk';
-import { encodeJpeg } from '@vigil/pipeline';
+import type { Logger, MagpieConfig, MagpieEventName } from '@magpie/sdk';
+import { encodeJpeg } from '@magpie/pipeline';
 import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
@@ -13,7 +13,7 @@ import { saveZones } from './config.js';
 
 /** Events pushed to connected browsers. Deliberately a whitelist: raw
  *  per-frame detections would flood a socket for no benefit. */
-const PUSHED_EVENTS: VigilEventName[] = [
+const PUSHED_EVENTS: MagpieEventName[] = [
   'camera.state',
   'camera.motion',
   'event.new',
@@ -23,10 +23,10 @@ const PUSHED_EVENTS: VigilEventName[] = [
   'log',
 ];
 
-const MJPEG_BOUNDARY = 'vigilframe';
+const MJPEG_BOUNDARY = 'magpieframe';
 
 export interface ApiOptions {
-  config: VigilConfig;
+  config: MagpieConfig;
   configFile: string;
   bus: EventBus;
   store: EventStore;
@@ -88,12 +88,12 @@ export class ApiServer {
     await new Promise<void>((resolve, reject) => {
       const fail = (err: NodeJS.ErrnoException): void => {
         // A port clash is overwhelmingly the most common startup failure —
-        // usually a previous Vigil that did not exit — so say so plainly
+        // usually a previous Magpie that did not exit — so say so plainly
         // instead of handing the user a stack trace.
         if (err.code === 'EADDRINUSE') {
           reject(
             new Error(
-              `port ${port} is already in use. Another Vigil may still be running, ` +
+              `port ${port} is already in use. Another Magpie may still be running, ` +
                 'or change "port" in config.yaml.',
             ),
           );
@@ -206,7 +206,7 @@ export class ApiServer {
     }
     config.plugins = Object.fromEntries(
       Object.entries(config.plugins).map(([k, v]) => [k, redactOptions(v)]),
-    ) as VigilConfig['plugins'];
+    ) as MagpieConfig['plugins'];
     sendJson(res, 200, config);
   }
 

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir } from 'node:fs/promises';
-import { ffmpegVersion, probeRtspTimeoutFlag } from '@vigil/pipeline';
+import { ffmpegVersion, probeRtspTimeoutFlag } from '@magpie/pipeline';
 import { ConsoleLogger } from './logger.js';
 import { EventBus } from './bus.js';
 import { loadConfig } from './config.js';
@@ -15,8 +15,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '../../..');
 
 async function main(): Promise<void> {
-  const configFile = process.env.VIGIL_CONFIG ?? path.join(ROOT, 'config', 'config.yaml');
-  const logger = new ConsoleLogger('info', 'vigil');
+  const configFile = process.env.MAGPIE_CONFIG ?? path.join(ROOT, 'config', 'config.yaml');
+  const logger = new ConsoleLogger('info', 'magpie');
 
   const { config, file, localFile, overrides, created, warnings } = await loadConfig(configFile);
   logger.setLevel(config.logLevel);
@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   await api.start();
 
   logger.info(
-    `vigil ready — ${config.cameras.length} camera(s), ${plugins.pluginIds().length} plugin(s)`,
+    `magpie ready — ${config.cameras.length} camera(s), ${plugins.pluginIds().length} plugin(s)`,
   );
 
   let shuttingDown = false;
@@ -126,10 +126,10 @@ async function main(): Promise<void> {
 main().catch((err: unknown) => {
   // Startup failures are usually things the user can fix — a busy port, a
   // missing ffmpeg, a malformed config — so lead with the message. The stack
-  // is only useful when debugging Vigil itself.
+  // is only useful when debugging Magpie itself.
   const message = err instanceof Error ? err.message : String(err);
-  console.error(`vigil failed to start: ${message}`);
-  if (process.env.VIGIL_DEBUG && err instanceof Error && err.stack) {
+  console.error(`magpie failed to start: ${message}`);
+  if (process.env.MAGPIE_DEBUG && err instanceof Error && err.stack) {
     console.error(err.stack);
   }
   process.exit(1);

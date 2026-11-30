@@ -87,7 +87,7 @@ export interface ObjectDetector {
   detect(input: ObjectDetectorInput): Promise<ObjectDetectionResult[]>;
 }
 
-/** A bridge republishes Vigil's devices to some external ecosystem:
+/** A bridge republishes Magpie's devices to some external ecosystem:
  *  Home Assistant over MQTT, HomeKit over HAP, and so on. */
 export interface Bridge {
   /** Called once at startup and again whenever the device list changes. */

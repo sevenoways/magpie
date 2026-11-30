@@ -1,6 +1,6 @@
 import type { DeviceDescriptor } from './interfaces.js';
-import type { VigilEvents, VigilEventName } from './events.js';
-import type { VigilConfig } from './config.js';
+import type { MagpieEvents, MagpieEventName } from './events.js';
+import type { MagpieConfig } from './config.js';
 
 export interface Logger {
   debug(message: string, ...rest: unknown[]): void;
@@ -17,14 +17,14 @@ export interface Logger {
 export interface PluginHost {
   readonly pluginId: string;
   readonly log: Logger;
-  readonly config: Readonly<VigilConfig>;
+  readonly config: Readonly<MagpieConfig>;
   /** This plugin's slice of config.plugins, already defaulted to {}. */
   readonly settings: Record<string, unknown>;
   /** Directory this plugin may write to. Created before onLoad is called. */
   readonly storageDir: string;
 
-  emit<K extends VigilEventName>(event: K, payload: VigilEvents[K]): void;
-  on<K extends VigilEventName>(event: K, handler: (payload: VigilEvents[K]) => void): () => void;
+  emit<K extends MagpieEventName>(event: K, payload: MagpieEvents[K]): void;
+  on<K extends MagpieEventName>(event: K, handler: (payload: MagpieEvents[K]) => void): () => void;
 
   /** Publish devices this plugin provides. Safe to call repeatedly; the core
    *  diffs against what the plugin registered previously. */
@@ -59,7 +59,7 @@ export interface PluginResponse {
  *
  *  onLoad should return quickly: start work in the background rather than
  *  blocking, or one slow camera delays the whole server coming up. */
-export interface VigilPlugin {
+export interface MagpiePlugin {
   readonly id: string;
   readonly name: string;
   onLoad(host: PluginHost): Promise<void>;
@@ -68,4 +68,4 @@ export interface VigilPlugin {
   getDevice?(deviceId: string): unknown | undefined;
 }
 
-export type PluginFactory = () => VigilPlugin;
+export type PluginFactory = () => MagpiePlugin;

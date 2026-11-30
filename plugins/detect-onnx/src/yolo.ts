@@ -1,4 +1,4 @@
-import type { BoundingBox, ObjectDetectionResult } from '@vigil/sdk';
+import type { BoundingBox, ObjectDetectionResult } from '@magpie/sdk';
 import { COCO_LABELS } from './coco.js';
 
 export interface LetterboxResult {

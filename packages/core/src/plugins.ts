@@ -7,11 +7,11 @@ import type {
   PluginHost,
   PluginRequest,
   PluginResponse,
-  VigilConfig,
-  VigilEventName,
-  VigilEvents,
-  VigilPlugin,
-} from '@vigil/sdk';
+  MagpieConfig,
+  MagpieEventName,
+  MagpieEvents,
+  MagpiePlugin,
+} from '@magpie/sdk';
 import type { EventBus } from './bus.js';
 import type { ConsoleLogger } from './logger.js';
 
@@ -23,7 +23,7 @@ export interface PluginRoute {
 }
 
 interface LoadedPlugin {
-  plugin: VigilPlugin;
+  plugin: MagpiePlugin;
   devices: DeviceDescriptor[];
   /** Unsubscribes to run on unload, so a reloaded plugin does not leave
    *  duplicate handlers behind on the bus. */
@@ -48,7 +48,7 @@ export class PluginManager {
     private readonly opts: {
       pluginsDir: string;
       dataDir: string;
-      config: VigilConfig;
+      config: MagpieConfig;
       bus: EventBus;
       logger: ConsoleLogger;
     },
@@ -57,7 +57,7 @@ export class PluginManager {
   /**
    * Discover plugin packages.
    *
-   * A directory qualifies if its package.json has a `vigil.plugin` entry
+   * A directory qualifies if its package.json has a `magpie.plugin` entry
    * pointing at the built module. Discovery by convention rather than a
    * hard-coded list is what makes a third-party plugin a drop-in.
    */
@@ -74,13 +74,13 @@ export class PluginManager {
     for (const name of entries) {
       const dir = path.join(this.opts.pluginsDir, name);
       const manifestPath = path.join(dir, 'package.json');
-      let manifest: { name?: string; vigil?: { plugin?: string } };
+      let manifest: { name?: string; magpie?: { plugin?: string } };
       try {
         manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
       } catch {
         continue;
       }
-      const relative = manifest.vigil?.plugin;
+      const relative = manifest.magpie?.plugin;
       if (!relative) continue;
       found.push({
         id: manifest.name ?? name,
@@ -119,9 +119,9 @@ export class PluginManager {
       return;
     }
 
-    let plugin: VigilPlugin;
+    let plugin: MagpiePlugin;
     try {
-      plugin = (factory as () => VigilPlugin)();
+      plugin = (factory as () => MagpiePlugin)();
     } catch (err) {
       logger.error(`plugin ${candidate.id} factory threw: ${(err as Error).message}`);
       return;
@@ -164,8 +164,8 @@ export class PluginManager {
       config,
       settings,
       storageDir,
-      emit: <K extends VigilEventName>(event: K, payload: VigilEvents[K]) => bus.emit(event, payload),
-      on: <K extends VigilEventName>(event: K, handler: (payload: VigilEvents[K]) => void) => {
+      emit: <K extends MagpieEventName>(event: K, payload: MagpieEvents[K]) => bus.emit(event, payload),
+      on: <K extends MagpieEventName>(event: K, handler: (payload: MagpieEvents[K]) => void) => {
         const dispose = bus.on(event, handler);
         record.disposers.push(dispose);
         return dispose;

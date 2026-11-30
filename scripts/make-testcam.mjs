@@ -30,14 +30,14 @@ const args = [
   OUTPUT,
 ];
 
-const ffmpegPath = process.env.VIGIL_FFMPEG ?? 'ffmpeg';
+const ffmpegPath = process.env.MAGPIE_FFMPEG ?? 'ffmpeg';
 console.log(`generating ${SECONDS}s test source at ${OUTPUT}`);
 
 const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'inherit', 'inherit'] });
 
 child.on('error', (err) => {
   console.error(`could not run ffmpeg: ${err.message}`);
-  console.error('Install ffmpeg, or set VIGIL_FFMPEG to its full path.');
+  console.error('Install ffmpeg, or set MAGPIE_FFMPEG to its full path.');
   process.exit(1);
 });
 

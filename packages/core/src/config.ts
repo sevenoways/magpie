@@ -1,10 +1,10 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
-import { DEFAULT_CONFIG, type CameraConfig, type VigilConfig } from '@vigil/sdk';
+import { DEFAULT_CONFIG, type CameraConfig, type MagpieConfig } from '@magpie/sdk';
 
 export interface LoadedConfig {
-  config: VigilConfig;
+  config: MagpieConfig;
   /** Absolute path the config was read from. */
   file: string;
   /** Absolute path of the local override file, if one was found and applied. */
@@ -74,8 +74,8 @@ export async function loadConfig(file: string): Promise<LoadedConfig> {
   const local = await readYamlMapping(localPath);
   const overrides: string[] = [];
   const layered = local
-    ? (mergeLayers(parsed as Record<string, unknown>, local, [], overrides) as Partial<VigilConfig>)
-    : (parsed as Partial<VigilConfig>);
+    ? (mergeLayers(parsed as Record<string, unknown>, local, [], overrides) as Partial<MagpieConfig>)
+    : (parsed as Partial<MagpieConfig>);
 
   const config = mergeConfig(DEFAULT_CONFIG, layered, warnings);
   return {
@@ -199,7 +199,7 @@ export interface ZoneSaveResult {
  * Persist one camera's zones by editing the YAML in place.
  *
  * It would be far less code to re-serialise the whole config, and that is what
- * this used to do — but the config a running Vigil holds is the defaults plus
+ * this used to do — but the config a running Magpie holds is the defaults plus
  * the tracked file plus the local override file, all flattened together.
  * Writing that back would copy every default into config.yaml, destroy the
  * comments, and — worst — copy the HomeKit pairing code and camera passwords
@@ -265,9 +265,9 @@ function localDeclaresZones(local: Record<string, unknown> | undefined, cameraId
   );
 }
 
-function renderConfig(config: VigilConfig): string {
+function renderConfig(config: MagpieConfig): string {
   const header = [
-    '# Vigil configuration.',
+    '# Magpie configuration.',
     '#',
     '# Cameras inherit the top-level motion / detect / record blocks; anything',
     '# set inside a camera overrides just those keys for that camera.',
@@ -279,11 +279,11 @@ function renderConfig(config: VigilConfig): string {
 }
 
 function mergeConfig(
-  base: VigilConfig,
-  override: Partial<VigilConfig>,
+  base: MagpieConfig,
+  override: Partial<MagpieConfig>,
   warnings: string[],
-): VigilConfig {
-  const merged: VigilConfig = {
+): MagpieConfig {
+  const merged: MagpieConfig = {
     ...structuredClone(base),
     ...stripUndefined(override),
     motion: { ...base.motion, ...stripUndefined(override.motion ?? {}) },
@@ -362,7 +362,7 @@ function stripUndefined<T extends object>(value: T): Partial<T> {
 
 /** Resolve a camera's effective settings by layering its overrides over the
  *  global blocks. Called per camera at start, and again on a config reload. */
-export function resolveCameraConfig(config: VigilConfig, camera: CameraConfig) {
+export function resolveCameraConfig(config: MagpieConfig, camera: CameraConfig) {
   return {
     motion: { ...config.motion, ...stripUndefined(camera.motion ?? {}) },
     detect: { ...config.detect, ...stripUndefined(camera.detect ?? {}) },
