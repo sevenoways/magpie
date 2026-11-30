@@ -18,12 +18,21 @@ async function main(): Promise<void> {
   const configFile = process.env.VIGIL_CONFIG ?? path.join(ROOT, 'config', 'config.yaml');
   const logger = new ConsoleLogger('info', 'vigil');
 
-  const { config, file, created, warnings } = await loadConfig(configFile);
+  const { config, file, localFile, overrides, created, warnings } = await loadConfig(configFile);
   logger.setLevel(config.logLevel);
 
   if (created) {
     logger.info(`wrote a starter config to ${file}`);
     logger.info('add a camera to it, then restart');
+  }
+  if (localFile) {
+    // The paths, never the values: the local file exists precisely because its
+    // values are credentials, and this line goes to the log stream the web UI
+    // subscribes to.
+    logger.info(
+      `applied ${overrides.length} override(s) from ${path.basename(localFile)}` +
+        (overrides.length ? `: ${overrides.join(', ')}` : ''),
+    );
   }
   for (const warning of warnings) logger.warn(`config: ${warning}`);
 

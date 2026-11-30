@@ -176,6 +176,29 @@ Config is also validated per camera rather than wholesale: one typo in one
 camera skips that camera with a warning, instead of taking the other five
 offline.
 
+### Secrets live in a second, gitignored layer
+
+A file you can commit and a file holding camera passwords cannot be the same
+file. So `config.local.yaml` is merged over `config.yaml` before validation,
+and is gitignored.
+
+Three decisions inside that merge were not obvious:
+
+- **Cameras match by `id`, not position.** A positional merge would attach the
+  driveway camera's password to whichever camera happened to be listed first —
+  silently, and with no error anywhere.
+- **Lists replace, mappings merge.** Merging a mapping is what lets the local
+  file set a single `pincode`. Appending to a list would mean `detect.labels`
+  could only ever grow, so narrowing it locally would be impossible.
+- **The zone editor edits YAML in place.** It used to re-serialise the whole
+  running config, which flattens defaults and both layers into one file. That
+  destroyed the user's comments, and once a local layer existed it would have
+  copied the pairing code and every camera password out of the gitignored file
+  into the tracked one. It now sets just the `zones` key of the one camera that
+  changed, in whichever file declares it — and says so when the local file also
+  sets zones for that camera, since the save would otherwise appear to work and
+  then be silently overridden on restart.
+
 ## Failure behaviour
 
 Degradation was designed, not discovered. The system is useful at every level

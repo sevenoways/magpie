@@ -2,6 +2,9 @@ node_modules/
 dist/
 *.tsbuildinfo
 data/
+# Local overrides: this is where camera passwords, the MQTT password and the
+# HomeKit pairing code belong. config.yaml is meant to be committed; this is not.
+*.local.yaml
 models/*.onnx
 .env
 .DS_Store

@@ -42,9 +42,11 @@ Honest summary of what is proven and what is not:
 Vigil has **no authentication**. It assumes a trusted LAN. Do not expose port
 8080 to the internet without a reverse proxy handling auth and TLS.
 
-Secrets in `config.yaml` — camera passwords, the MQTT password, the HomeKit
-pairing code, and credentials embedded in stream URLs — are redacted from
-`/api/config` before it reaches a browser, and stripped from log lines. The
+Secrets belong in `config/config.local.yaml`, which is gitignored — see
+[Keeping secrets out of git](#keeping-secrets-out-of-git). Wherever they are
+configured, camera passwords, the MQTT password, the HomeKit pairing code, and
+credentials embedded in stream URLs are redacted from `/api/config` before it
+reaches a browser, and stripped from log lines. The
 pairing code counts as a secret: anyone holding it can pair with the bridge and
 view every camera on it.
 
@@ -207,6 +209,35 @@ Zones and masks use normalised 0..1 coordinates, so they survive a resolution
 change. Draw them in the **Zones** tab and they are written back to
 `config.yaml`, which stays the single source of truth.
 
+### Keeping secrets out of git
+
+`config.yaml` is meant to be committed. Camera passwords, the MQTT password and
+the HomeKit pairing code are not. So anything in `config/config.local.yaml` is
+merged over `config.yaml` at startup, and `*.local.yaml` is gitignored.
+
+```yaml
+# config/config.local.yaml — never committed
+plugins:
+  homekit:
+    pincode: 842-19-736
+cameras:
+  - id: driveway
+    options:
+      password: the-real-password
+```
+
+Put only the keys you are changing in it. Mappings merge, so a `pincode` here
+leaves the rest of the `homekit` block alone, and a camera needs only its `id`
+plus the keys you are overriding — **cameras are matched by id, not by
+position**, so the order in the two files is irrelevant.
+
+Two deliberate rules. Lists replace rather than append, because otherwise you
+could never shorten `detect.labels` from the local file. And the zone editor
+edits only the `zones` key of the one camera it changed, in place, so it
+preserves your comments and can never copy a secret out of the local file into
+the tracked one. Vigil logs which paths the local file overrode, never their
+values.
+
 ## Architecture
 
 ```
@@ -236,7 +267,8 @@ packages/core       Event bus, config, plugin host, store, HTTP/WS API.
 packages/web        React + Vite dashboard.
 plugins/*           Each a self-contained plugin discovered at startup.
 tests/              Unit tests over the pipeline logic.
-config/config.yaml  Your configuration.
+config/config.yaml  Your configuration. Committed.
+config/config.local.yaml  Secrets, merged over the above. Gitignored.
 data/               Recordings, clips, snapshots, database. Gitignored.
 models/             ONNX models. Gitignored.
 ```

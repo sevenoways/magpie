@@ -9,7 +9,7 @@ import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
-import { saveConfig } from './config.js';
+import { saveZones } from './config.js';
 
 /** Events pushed to connected browsers. Deliberately a whitelist: raw
  *  per-frame detections would flood a socket for no benefit. */
@@ -368,12 +368,28 @@ export class ApiServer {
     }
 
     camera.zones = zones as typeof camera.zones;
-    await saveConfig(this.opts.configFile, this.opts.config);
+
+    let saved;
+    try {
+      saved = await saveZones(this.opts.configFile, cameraId, zones);
+    } catch (err) {
+      // The zones are already live in memory, but the user should not be told
+      // they were saved when they were not: they would be lost on restart.
+      this.opts.log.error(`zones for ${cameraId} could not be written: ${(err as Error).message}`);
+      sendJson(res, 500, { error: `zones applied but not saved: ${(err as Error).message}` });
+      return;
+    }
 
     const worker = this.opts.cameras.getWorker(cameraId);
     worker?.updateConfig(camera, this.opts.config.motion);
     this.opts.log.info(`zones updated for ${cameraId} (${zones.length})`);
-    sendJson(res, 200, { ok: true, zones: camera.zones });
+    if (saved.shadowed) {
+      this.opts.log.warn(
+        `config.local.yaml also sets zones for ${cameraId}, so it will override what was just ` +
+          'saved on the next restart; remove the zones from the local file',
+      );
+    }
+    sendJson(res, 200, { ok: true, zones: camera.zones, shadowed: saved.shadowed });
   }
 
   private async handlePluginRoute(

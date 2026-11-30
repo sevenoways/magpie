@@ -7,10 +7,25 @@ export interface LoadedConfig {
   config: VigilConfig;
   /** Absolute path the config was read from. */
   file: string;
+  /** Absolute path of the local override file, if one was found and applied. */
+  localFile?: string;
+  /** Dotted paths the local file overrode, for logging. Never their values:
+   *  the whole point of the local file is that it holds the secrets. */
+  overrides: string[];
   /** True when the file did not exist and defaults were written out. */
   created: boolean;
   /** Non-fatal problems worth telling the user about rather than crashing on. */
   warnings: string[];
+}
+
+/** The override file sits beside config.yaml and is gitignored. Camera
+ *  passwords, an MQTT password and the HomeKit pairing code are credentials,
+ *  but config.yaml is meant to be committed — so the tracked file carries the
+ *  setup and this one carries the secrets. */
+export function localConfigPath(mainFile: string): string {
+  const dir = path.dirname(path.resolve(mainFile));
+  const base = path.basename(mainFile).replace(/\.ya?ml$/i, '');
+  return path.join(dir, `${base}.local.yaml`);
 }
 
 /**
@@ -37,7 +52,7 @@ export async function loadConfig(file: string): Promise<LoadedConfig> {
     const config = structuredClone(DEFAULT_CONFIG);
     await mkdir(path.dirname(absolute), { recursive: true });
     await writeFile(absolute, renderConfig(config), 'utf8');
-    return { config, file: absolute, created: true, warnings };
+    return { config, file: absolute, overrides: [], created: true, warnings };
   }
 
   let parsed: unknown;
@@ -52,13 +67,202 @@ export async function loadConfig(file: string): Promise<LoadedConfig> {
     throw new Error(`${absolute} must contain a YAML mapping at the top level`);
   }
 
-  const config = mergeConfig(DEFAULT_CONFIG, parsed as Partial<VigilConfig>, warnings);
-  return { config, file: absolute, created: false, warnings };
+  // The local layer is merged over the tracked file BEFORE validation, so a
+  // camera that exists only in the local file is validated like any other and
+  // a bad value there produces the same warning.
+  const localPath = localConfigPath(absolute);
+  const local = await readYamlMapping(localPath);
+  const overrides: string[] = [];
+  const layered = local
+    ? (mergeLayers(parsed as Record<string, unknown>, local, [], overrides) as Partial<VigilConfig>)
+    : (parsed as Partial<VigilConfig>);
+
+  const config = mergeConfig(DEFAULT_CONFIG, layered, warnings);
+  return {
+    config,
+    file: absolute,
+    ...(local ? { localFile: localPath } : {}),
+    overrides,
+    created: false,
+    warnings,
+  };
 }
 
-export async function saveConfig(file: string, config: VigilConfig): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, renderConfig(config), 'utf8');
+/** Read a YAML mapping, or undefined if the file is absent. A present but
+ *  malformed file is an error: silently ignoring an override file would mean
+ *  starting with no camera passwords and no obvious reason why. */
+async function readYamlMapping(file: string): Promise<Record<string, unknown> | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(raw) ?? {};
+  } catch (err) {
+    throw new Error(`could not parse ${file}: ${(err as Error).message}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${file} must contain a YAML mapping at the top level`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Layer one raw config mapping over another, recording the dotted paths that
+ * changed.
+ *
+ * Mappings merge key by key, so the local file can set
+ * `plugins.homekit.pincode` without restating the rest of the HomeKit block.
+ * Arrays replace wholesale rather than concatenating, because `labels` and
+ * `zones` are complete statements of intent — appending to them would make it
+ * impossible to remove an entry from the local file.
+ *
+ * `cameras` is the one exception: it is matched by `id`, since the reason to
+ * override a camera is almost always to supply its password, and positional
+ * matching would silently attach that password to whichever camera happened to
+ * be listed first.
+ */
+export function mergeLayers(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+  at: string[] = [],
+  changed: string[] = [],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+
+  for (const [key, value] of Object.entries(override)) {
+    const here = [...at, key];
+    const existing = out[key];
+
+    if (at.length === 0 && key === 'cameras') {
+      out[key] = mergeCameraLists(existing, value, changed);
+      continue;
+    }
+    if (isPlainObject(existing) && isPlainObject(value)) {
+      out[key] = mergeLayers(existing, value, here, changed);
+      continue;
+    }
+    out[key] = value;
+    changed.push(here.join('.'));
+  }
+
+  return out;
+}
+
+function mergeCameraLists(base: unknown, override: unknown, changed: string[]): unknown {
+  if (!Array.isArray(override)) {
+    changed.push('cameras');
+    return override;
+  }
+  const result = Array.isArray(base) ? [...base] : [];
+
+  for (const [index, incoming] of override.entries()) {
+    if (!isPlainObject(incoming) || typeof incoming.id !== 'string') {
+      // No id to match on: keep it, and let validateCamera explain the problem
+      // in the same voice as every other bad camera.
+      result.push(incoming);
+      changed.push(`cameras[${index}]`);
+      continue;
+    }
+    const id = incoming.id;
+    const target = result.findIndex((c) => isPlainObject(c) && c.id === id);
+    if (target === -1) {
+      result.push(incoming);
+      changed.push(`cameras.${id} (added)`);
+      continue;
+    }
+    const before = result[target] as Record<string, unknown>;
+    result[target] = mergeLayers(before, incoming, [`cameras.${id}`], changed);
+  }
+
+  return result;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export interface ZoneSaveResult {
+  /** The file actually edited. */
+  file: string;
+  /** True when the local override file also sets zones for this camera, so the
+   *  edit just written will be overridden on the next load. Worth saying out
+   *  loud: otherwise the zone editor appears to save and then silently fail. */
+  shadowed: boolean;
+}
+
+/**
+ * Persist one camera's zones by editing the YAML in place.
+ *
+ * It would be far less code to re-serialise the whole config, and that is what
+ * this used to do — but the config a running Vigil holds is the defaults plus
+ * the tracked file plus the local override file, all flattened together.
+ * Writing that back would copy every default into config.yaml, destroy the
+ * comments, and — worst — copy the HomeKit pairing code and camera passwords
+ * out of the gitignored file into the tracked one. So this edits only the
+ * `zones` key of the one camera, in whichever file declares it.
+ */
+export async function saveZones(
+  mainFile: string,
+  cameraId: string,
+  zones: unknown,
+): Promise<ZoneSaveResult> {
+  const absolute = path.resolve(mainFile);
+  const localPath = localConfigPath(absolute);
+
+  const mainDoc = await readYamlDocument(absolute);
+  const mainIndex = mainDoc ? cameraIndex(mainDoc, cameraId) : -1;
+  if (mainDoc && mainIndex !== -1) {
+    mainDoc.setIn(['cameras', mainIndex, 'zones'], mainDoc.createNode(zones));
+    await writeFile(absolute, mainDoc.toString({ lineWidth: 100 }), 'utf8');
+    const local = await readYamlMapping(localPath).catch(() => undefined);
+    return { file: absolute, shadowed: localDeclaresZones(local, cameraId) };
+  }
+
+  // Declared only in the local file, so that is where the zones belong.
+  const localDoc = await readYamlDocument(localPath);
+  const localIndex = localDoc ? cameraIndex(localDoc, cameraId) : -1;
+  if (localDoc && localIndex !== -1) {
+    localDoc.setIn(['cameras', localIndex, 'zones'], localDoc.createNode(zones));
+    await writeFile(localPath, localDoc.toString({ lineWidth: 100 }), 'utf8');
+    return { file: localPath, shadowed: false };
+  }
+
+  throw new Error(`camera "${cameraId}" is not declared in ${absolute} or ${localPath}`);
+}
+
+async function readYamlDocument(file: string): Promise<YAML.Document | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+  // parseDocument keeps comments and formatting, which plain parse discards.
+  const doc = YAML.parseDocument(raw);
+  return doc.errors.length ? undefined : doc;
+}
+
+function cameraIndex(doc: YAML.Document, cameraId: string): number {
+  const cameras = doc.get('cameras');
+  if (!YAML.isSeq(cameras)) return -1;
+  return cameras.items.findIndex((item) => {
+    if (!YAML.isMap(item)) return false;
+    const id = item.get('id');
+    return id === cameraId;
+  });
+}
+
+function localDeclaresZones(local: Record<string, unknown> | undefined, cameraId: string): boolean {
+  if (!local || !Array.isArray(local.cameras)) return false;
+  return local.cameras.some(
+    (c) => isPlainObject(c) && c.id === cameraId && Array.isArray(c.zones),
+  );
 }
 
 function renderConfig(config: VigilConfig): string {

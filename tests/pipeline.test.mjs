@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 
 import { pointInPolygon, boxInZone, iou, boxArea } from '../packages/sdk/dist/index.js';
 import { FrameAssembler } from '../packages/pipeline/dist/frames.js';
@@ -10,6 +11,7 @@ import { isFileSource, detectStreamArgs } from '../packages/pipeline/dist/ffmpeg
 import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx/dist/yolo.js';
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
 import { redactOptions } from '../packages/core/dist/api.js';
+import { mergeLayers, localConfigPath } from '../packages/core/dist/config.js';
 import { rejectPincode } from '../plugins/homekit/dist/index.js';
 
 const SQUARE = [
@@ -555,4 +557,83 @@ test('hap-nodejs exposes the storage API the HomeKit plugin calls', async () => 
     'function',
     'HomeKit pairing state would be stored outside the data directory',
   );
+});
+
+test('localConfigPath sits beside the main file', () => {
+  // Compared with path.join so the test does not care which separator the
+  // platform uses.
+  const main = path.join('srv', 'vigil', 'config', 'config.yaml');
+  assert.equal(localConfigPath(main), path.resolve(path.join('srv', 'vigil', 'config', 'config.local.yaml')));
+  assert.ok(localConfigPath(path.join('config', 'config.yml')).endsWith('config.local.yaml'));
+});
+
+test('mergeLayers merges a plugin key without discarding its siblings', () => {
+  const out = mergeLayers(
+    { plugins: { homekit: { enabled: true, bridgeName: 'Vigil', port: 51826 } } },
+    { plugins: { homekit: { pincode: '842-19-736' } } },
+  );
+  assert.deepEqual(out.plugins.homekit, {
+    enabled: true,
+    bridgeName: 'Vigil',
+    port: 51826,
+    pincode: '842-19-736',
+  });
+});
+
+test('mergeLayers matches cameras by id, not by position', () => {
+  const base = {
+    cameras: [
+      { id: 'front', name: 'Front', options: { host: '10.0.0.1' } },
+      { id: 'drive', name: 'Drive', options: { host: '10.0.0.2' } },
+    ],
+  };
+  // Deliberately listed in the other order: a positional merge would put the
+  // driveway password on the front door camera.
+  const out = mergeLayers(base, {
+    cameras: [{ id: 'drive', options: { password: 'drive-pw' } }],
+  });
+
+  assert.equal(out.cameras[0].id, 'front');
+  assert.equal(out.cameras[0].options.password, undefined, 'front door must not gain a password');
+  assert.equal(out.cameras[1].options.password, 'drive-pw');
+  assert.equal(out.cameras[1].options.host, '10.0.0.2', 'other camera keys survive');
+  assert.equal(out.cameras[1].name, 'Drive');
+});
+
+test('mergeLayers adds a camera that only the local file declares', () => {
+  const out = mergeLayers(
+    { cameras: [{ id: 'front' }] },
+    { cameras: [{ id: 'garage', options: { host: '10.0.0.9' } }] },
+  );
+  assert.equal(out.cameras.length, 2);
+  assert.deepEqual(
+    out.cameras.map((c) => c.id),
+    ['front', 'garage'],
+  );
+});
+
+test('mergeLayers replaces arrays rather than concatenating them', () => {
+  // Appending would make it impossible to NARROW a list from the local file.
+  const out = mergeLayers(
+    { detect: { labels: ['person', 'car', 'dog'] } },
+    { detect: { labels: ['person'] } },
+  );
+  assert.deepEqual(out.detect.labels, ['person']);
+});
+
+test('mergeLayers records which paths were overridden, for logging', () => {
+  const changed = [];
+  mergeLayers(
+    { plugins: { homekit: { pincode: 'XXX-XX-XXX' }, 'mqtt-ha': { url: null } } },
+    { plugins: { homekit: { pincode: '842-19-736' }, 'mqtt-ha': { url: 'mqtt://b:1883' } } },
+    [],
+    changed,
+  );
+  assert.deepEqual(changed.sort(), ['plugins.homekit.pincode', 'plugins.mqtt-ha.url']);
+});
+
+test('mergeLayers leaves the base object untouched', () => {
+  const base = { plugins: { homekit: { pincode: 'XXX-XX-XXX' } } };
+  mergeLayers(base, { plugins: { homekit: { pincode: '842-19-736' } } });
+  assert.equal(base.plugins.homekit.pincode, 'XXX-XX-XXX', 'the tracked layer must not mutate');
 });

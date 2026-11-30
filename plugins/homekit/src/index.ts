@@ -178,7 +178,7 @@ class HomeKitPlugin implements VigilPlugin {
       // Not the code itself: log lines are streamed to every browser on the
       // System tab, and the code is a credential. It is in their config.yaml.
       host.log.info(
-        `HomeKit bridge "${bridgeName}" published; pair with the code in config.yaml`,
+        `HomeKit bridge "${bridgeName}" published; pair with the code from your config`,
       );
     } catch (err) {
       host.log.error(`HomeKit bridge failed to publish: ${(err as Error).message}`);
