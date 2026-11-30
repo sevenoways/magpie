@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   DeviceInterface,
@@ -30,7 +31,6 @@ interface HomeKitSettings {
 /** Optional peer dependencies, imported through variables so the type checker
  *  does not require them to be installed. */
 const HAP_PACKAGE = 'hap-nodejs';
-const PERSIST_PACKAGE = 'node-persist';
 
 interface HapModule {
   uuid: { generate(data: string): string };
@@ -46,6 +46,7 @@ interface HapModule {
   AudioStreamingCodecType: Record<string, string>;
   AudioStreamingSamplerate: Record<string, number>;
   MDNSAdvertiser: Record<string, string>;
+  HAPStorage: { setCustomStoragePath(dir: string): void };
 }
 interface HapService {
   setCharacteristic(characteristic: unknown, value: unknown): HapService;
@@ -134,11 +135,19 @@ class HomeKitPlugin implements VigilPlugin {
     }
 
     // Persist pairing state in the plugin's own storage directory, so pairings
-    // survive restarts and are not scattered through the home folder.
-    const storage = await import(PERSIST_PACKAGE).catch(() => undefined);
-    if (storage) {
-      const dir = path.join(host.storageDir, 'persist');
-      await (storage as { default?: { initSync(opts: object): void } }).default?.initSync({ dir });
+    // survive restarts and are not scattered through the home folder. This must
+    // happen before the bridge is constructed, because hap-nodejs opens its
+    // store on first use and will not move afterwards.
+    const persistDir = path.join(host.storageDir, 'persist');
+    try {
+      await fs.mkdir(persistDir, { recursive: true });
+      hap.HAPStorage.setCustomStoragePath(persistDir);
+    } catch (err) {
+      // Not fatal: hap-nodejs falls back to its own default location. Pairings
+      // still work, they are just stored outside Vigil's data directory.
+      host.log.warn(
+        `could not use ${persistDir} for HomeKit pairing state: ${(err as Error).message}`,
+      );
     }
 
     this.bridge = new hap.Bridge(bridgeName, hap.uuid.generate(`vigil:bridge:${bridgeName}`));

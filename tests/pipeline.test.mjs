@@ -536,3 +536,23 @@ test('rejectPincode never quotes the code back into the message', () => {
   assert.ok(message);
   assert.ok(!message.includes(code), 'the rejection message must not contain the code');
 });
+
+// The HomeKit plugin reaches into hap-nodejs for its pairing store. An earlier
+// version called node-persist's initSync, which does not exist in v3, and the
+// whole plugin failed to load the first time HomeKit was switched on. A unit
+// test cannot publish a bridge, but it can check that the API the plugin
+// depends on is actually there — which is the part that was wrong, and the part
+// a dependency upgrade can break again.
+test('hap-nodejs exposes the storage API the HomeKit plugin calls', async () => {
+  let hap;
+  try {
+    hap = await import('hap-nodejs');
+  } catch {
+    return; // Not installed: the plugin degrades to a warning, covered elsewhere.
+  }
+  assert.equal(
+    typeof hap.HAPStorage?.setCustomStoragePath,
+    'function',
+    'HomeKit pairing state would be stored outside the data directory',
+  );
+});
