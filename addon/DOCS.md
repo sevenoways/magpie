@@ -28,10 +28,16 @@ repository under **Settings → Add-ons → Add-on store → ⋮ → Repositorie
 Magpie appears in the store like any other add-on — pulling an image in a
 minute rather than compiling TypeScript on your Raspberry Pi for twenty.
 
-Two things have to be true for that to work: the repository must be public, and
-so must the GHCR packages. They are created private, so open each one in your
-GitHub profile under **Packages** and change its visibility once, after the
-first successful build.
+Two things have to be true for that to work, and both are true as published:
+the repository is public, and so are the `magpie-amd64` and `magpie-aarch64`
+packages, which the Supervisor pulls anonymously. If you fork this and your
+packages come out private, open each one under **Packages** on your GitHub
+profile and change its visibility once.
+
+The image is around 350 MB compressed on aarch64 and 590 MB on amd64 — the
+difference is the GPU execution providers that ship inside onnxruntime-node for
+x86, which Magpie does not use yet. Budget for the download on a slow
+connection.
 
 ### Building it yourself
 
