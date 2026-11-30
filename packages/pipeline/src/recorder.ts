@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, stat, unlink, writeFile, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, stat, unlink, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Logger, RecordConfig } from '@magpie/sdk';
 import { SupervisedFfmpeg, recordStreamArgs } from './ffmpeg.js';
@@ -15,6 +15,26 @@ export interface Segment {
   startedAt: number;
   /** Bytes. Zero-length segments happen when ffmpeg is killed mid-write. */
   size: number;
+  /**
+   * When this segment's footage ends, derived from the NEXT segment's start
+   * rather than from `segmentSeconds`.
+   *
+   * The configured length is a request, not a promise: ffmpeg's segment muxer
+   * can only cut on a keyframe, so a stream with a long GOP produces segments
+   * several times the configured length. Measured here: 16.7s segments from a
+   * 5s setting. Anything that trusted the configured value was computing clip
+   * windows and retention against times the footage does not actually span.
+   */
+  endsAt: number;
+  /**
+   * False for the newest segment, which ffmpeg still has open.
+   *
+   * An mp4 being written has no moov atom until it is closed, so it cannot be
+   * read at all — ffmpeg reports "moov atom not found", and the concat demuxer
+   * silently yields nothing. A later segment existing is proof this one was
+   * closed.
+   */
+  finalised: boolean;
 }
 
 export interface RecorderOptions {
@@ -116,19 +136,19 @@ export class Recorder {
     } catch {
       return [];
     }
-    const segments: Segment[] = [];
+    const found: Array<{ path: string; startedAt: number; size: number }> = [];
     for (const name of names) {
       const startedAt = parseSegmentName(name);
       if (startedAt === null) continue;
       const full = path.join(this.segmentDir, name);
       try {
         const info = await stat(full);
-        segments.push({ path: full, startedAt, size: info.size });
+        found.push({ path: full, startedAt, size: info.size });
       } catch {
         // Deleted between readdir and stat; ignore.
       }
     }
-    return segments.sort((a, b) => a.startedAt - b.startedAt);
+    return withSegmentBounds(found, this.opts.config.segmentSeconds * 1000);
   }
 
   /**
@@ -139,14 +159,18 @@ export class Recorder {
    * short one.
    */
   async enforceRetention(eventWindows: Array<{ from: number; to: number }>): Promise<number> {
-    const { retainDays, retainEventDays, segmentSeconds } = this.opts.config;
+    const { retainDays, retainEventDays } = this.opts.config;
     const now = Date.now();
     const plainCutoff = now - retainDays * 86_400_000;
     const eventCutoff = now - retainEventDays * 86_400_000;
     let deleted = 0;
 
     for (const seg of await this.listSegments()) {
-      const segEnd = seg.startedAt + segmentSeconds * 1000;
+      // seg.endsAt, not the configured length: under-estimating where a
+      // segment ends means a segment that really does contain event footage
+      // looks like ordinary footage and gets the short retention. That is
+      // silent data loss of exactly the footage worth keeping.
+      const segEnd = seg.endsAt;
       const overlapsEvent = eventWindows.some((w) => w.from <= segEnd && w.to >= seg.startedAt);
       const cutoff = overlapsEvent ? eventCutoff : plainCutoff;
       if (segEnd >= cutoff) continue;
@@ -178,16 +202,25 @@ export class Recorder {
     from: number;
     to: number;
   }): Promise<string | null> {
-    const { preCapture, postCapture, segmentSeconds } = this.opts.config;
+    const { preCapture, postCapture } = this.opts.config;
     const from = opts.from - preCapture * 1000;
     const to = opts.to + postCapture * 1000;
 
-    const segments = (await this.listSegments()).filter((seg) => {
-      const segEnd = seg.startedAt + segmentSeconds * 1000;
-      return seg.startedAt <= to && segEnd >= from && seg.size > 0;
-    });
+    const all = await this.listSegments();
+    const segments = all.filter(
+      (seg) => seg.finalised && seg.size > 0 && seg.startedAt <= to && seg.endsAt >= from,
+    );
     if (!segments.length) {
-      this.opts.log.debug(`[rec:${this.opts.cameraId}] no segments cover event ${opts.eventId}`);
+      // Distinguish the two reasons, because they call for different actions:
+      // nothing recorded at all is a configuration problem, whereas the
+      // footage still being written is a matter of waiting.
+      const pending = all.some((seg) => !seg.finalised && seg.startedAt <= to && seg.endsAt >= from);
+      this.opts.log.warn(
+        `[rec:${this.opts.cameraId}] no clip for event ${opts.eventId}: ` +
+          (pending
+            ? 'the footage is still in the segment ffmpeg has open'
+            : 'no recorded segment covers that time'),
+      );
       return null;
     }
 
@@ -236,6 +269,24 @@ export class Recorder {
 
     await rm(listPath, { force: true });
     if (!ok) return null;
+
+    // ffmpeg exits 0 having written a valid but EMPTY mp4 when the concat
+    // input yielded no packets. Reporting that as a clip is worse than
+    // reporting no clip: the UI offers a video that cannot play. So check the
+    // file actually carries samples before claiming success.
+    const frames = await mp4HasSamples(output);
+    const seconds = await mp4DurationSeconds(output);
+    if (!frames || (seconds !== null && seconds < MIN_CLIP_SECONDS)) {
+      await rm(output, { force: true });
+      this.opts.log.warn(
+        `[rec:${this.opts.cameraId}] clip for event ${opts.eventId} discarded: ` +
+          (frames
+            ? `only ${seconds?.toFixed(2)}s of footage was available, the rest is still ` +
+              'in the segment ffmpeg has open'
+            : 'it came out empty'),
+      );
+      return null;
+    }
     return output;
   }
 
@@ -245,6 +296,122 @@ export class Recorder {
 
   get paths(): { segments: string; clips: string } {
     return { segments: this.segmentDir, clips: this.clipDir };
+  }
+}
+
+/** A clip shorter than this is not footage of anything, whatever the box
+ *  structure says. One frame is what you get when the window starts near the
+ *  end of the last finalised segment and the rest is still being written. */
+const MIN_CLIP_SECONDS = 1;
+
+/**
+ * Sort segments oldest-first and work out where each one's footage ends.
+ *
+ * A segment's end is the next segment's start. Only the newest has to be
+ * guessed at, from the configured length, and it is the one marked unfinalised
+ * so nothing reads it anyway.
+ */
+export function withSegmentBounds(
+  found: Array<{ path: string; startedAt: number; size: number }>,
+  fallbackMs: number,
+): Segment[] {
+  const sorted = [...found].sort((a, b) => a.startedAt - b.startedAt);
+  return sorted.map((seg, i) => {
+    const next = sorted[i + 1];
+    return {
+      ...seg,
+      endsAt: next ? next.startedAt : seg.startedAt + fallbackMs,
+      finalised: next !== undefined,
+    };
+  });
+}
+
+/**
+ * Duration in seconds, read from the mp4's mvhd box, or null if unreadable.
+ *
+ * Avoids spawning ffprobe, which is not guaranteed to sit beside the ffmpeg
+ * binary the user configured.
+ */
+export async function mp4DurationSeconds(file: string): Promise<number | null> {
+  let handle;
+  try {
+    handle = await open(file, 'r');
+    const buf = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+
+    // Walk top-level boxes for moov, then its children for mvhd.
+    let offset = 0;
+    while (offset + 8 <= bytesRead) {
+      const size = buf.readUInt32BE(offset);
+      const type = buf.toString('latin1', offset + 4, offset + 8);
+      if (type === 'moov') {
+        let inner = offset + 8;
+        const end = Math.min(offset + size, bytesRead);
+        while (inner + 8 <= end) {
+          const childSize = buf.readUInt32BE(inner);
+          const childType = buf.toString('latin1', inner + 4, inner + 8);
+          if (childType === 'mvhd') {
+            const version = buf.readUInt8(inner + 8);
+            // version 0 uses 32-bit times, version 1 uses 64-bit.
+            const base = inner + 12;
+            if (version === 1) {
+              const timescale = buf.readUInt32BE(base + 16);
+              const duration = Number(buf.readBigUInt64BE(base + 20));
+              return timescale > 0 ? duration / timescale : null;
+            }
+            const timescale = buf.readUInt32BE(base + 8);
+            const duration = buf.readUInt32BE(base + 12);
+            return timescale > 0 ? duration / timescale : null;
+          }
+          if (childSize < 8) return null;
+          inner += childSize;
+        }
+        return null;
+      }
+      if (size < 8) return null;
+      offset += size;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * Does this mp4 contain actual media samples?
+ *
+ * Checks for an `mdat` box carrying more than a token payload. An mp4 with no
+ * frames still has ftyp and moov boxes and looks superficially fine — the one
+ * this caught was 261 bytes — so size alone is a crude test and the box
+ * structure is the honest one. Reads only the start of the file: `mdat` is
+ * within the first few boxes for anything ffmpeg writes.
+ */
+export async function mp4HasSamples(file: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(file, 'r');
+    const buf = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    let offset = 0;
+    while (offset + 8 <= bytesRead) {
+      const size = buf.readUInt32BE(offset);
+      const type = buf.toString('latin1', offset + 4, offset + 8);
+      if (type === 'mdat') {
+        // A 64-bit size is signalled by a 32-bit size of 1, and means the box
+        // is enormous, which is emphatically not empty.
+        if (size === 1) return true;
+        return size > 1024;
+      }
+      if (size < 8) return false; // Malformed; treat as unusable.
+      offset += size;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
   }
 }
 

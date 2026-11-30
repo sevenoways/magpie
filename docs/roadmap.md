@@ -21,6 +21,11 @@ exposed at `/api/cameras/:id/segments`, but nothing in the UI consumes them.
 Continuous scrubbing with event markers is the one thing an NVR is expected to
 have that Magpie currently does not.
 
+**Defer clip extraction until the covering segment is closed.** Today an event
+whose footage is still inside the segment ffmpeg has open gets no clip, because
+an unclosed mp4 cannot be read. Extraction should be retried once that segment
+is finalised instead of declining. This is the last known gap in event clips.
+
 ## Worth doing
 
 **ONVIF discovery.** Find cameras on the network and read their stream URLs

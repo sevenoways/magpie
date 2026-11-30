@@ -22,6 +22,12 @@ export interface PluginHost {
   readonly settings: Record<string, unknown>;
   /** Directory this plugin may write to. Created before onLoad is called. */
   readonly storageDir: string;
+  /** Where Magpie itself is installed, for finding files that ship with it
+   *  rather than files it writes — a detection model, say. Separate from
+   *  storageDir on purpose: dataDir is routinely moved to a bigger disk, and
+   *  anything that derived the install root from it would then look in the
+   *  wrong place. */
+  readonly rootDir: string;
 
   emit<K extends MagpieEventName>(event: K, payload: MagpieEvents[K]): void;
   on<K extends MagpieEventName>(event: K, handler: (payload: MagpieEvents[K]) => void): () => void;

@@ -2,16 +2,20 @@
 /**
  * Fetch an ONNX object-detection model into models/.
  *
- * There is deliberately no bundled default URL that "just works": the obvious
- * sources for a ready-made yolov8n.onnx are either gated behind a login or do
- * not publish ONNX exports at all, and a script that silently fetches a model
- * from a random mirror is not something to put in a security camera system.
+ * Ultralytics publishes yolov8n as PyTorch weights, not ONNX, so there is no
+ * official URL to point at. The export route needs Python and pulls in torch,
+ * which is a large install and currently has no wheels for the newest Python.
+ * So this offers a known mirror, pinned by SHA-256.
  *
- * So: pass a URL you trust, or export one yourself in two commands. Both
- * routes are printed below.
+ * The checksum is the point. A mirror can be replaced at any time, and a model
+ * is code that runs in a process watching your house, so this verifies the
+ * bytes before putting them anywhere Magpie will load them: download to a
+ * temporary file, hash it, and only then move it into models/. A mismatch
+ * leaves models/ untouched and says so.
  */
 import { createWriteStream } from 'node:fs';
-import { mkdir, stat, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, stat, rm, rename, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -20,41 +24,81 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODELS_DIR = path.join(ROOT, 'models');
 
+/**
+ * Known models, pinned.
+ *
+ * `sha256` is the whole value of this table: it is what makes a third-party
+ * mirror safe to use. It was taken from the repository's own published file
+ * listing and confirmed against the bytes actually served.
+ */
+const KNOWN = {
+  yolov8n: {
+    file: 'yolov8n.onnx',
+    url: 'https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx',
+    sha256: '65158dad735be799c2466fa15e260c09558080bd530b42a8d0c3d1b419afd8b5',
+    bytes: 12_834_838,
+    licence: 'AGPL-3.0 (inherited from Ultralytics YOLOv8)',
+    note: '80 COCO classes, 640x640 input, ~11ms per frame on a mid-range GPU.',
+  },
+};
+
 const HELP = `
 Magpie needs an ONNX object-detection model in models/.
 
-Option 1 — export one yourself (recommended, and the only route that is
-reproducible). Needs Python:
+Download the pinned yolov8n (verified against a known SHA-256):
+
+    npm run model:fetch -- --yolov8n
+
+Or export one yourself, which is the only fully reproducible route. Needs
+Python and installs torch, which is a large download:
 
     pip install ultralytics
     yolo export model=yolov8n.pt format=onnx opset=12 imgsz=640
 
-Then move the resulting yolov8n.onnx into:
+Then move yolov8n.onnx into:
 
     ${MODELS_DIR}
 
-Option 2 — download from a URL you trust:
+Or fetch from any URL you trust, ideally with a checksum to check it against:
 
-    node scripts/fetch-model.mjs <url> [filename]
+    node scripts/fetch-model.mjs <url> [filename] [--sha256=<hex>]
 
 Licensing, which genuinely matters here: Ultralytics YOLOv8 is AGPL-3.0, not a
-permissive licence. That is fine for personal use at home, but it is
-incompatible with shipping Magpie as a closed product. Permissively licensed
-alternatives that export to ONNX and work with this decoder with little or no
-change include YOLOX (Apache-2.0) and the MMDetection RTMDet models
-(Apache-2.0). Set plugins["detect-onnx"].model in config.yaml to whichever you
-choose.
+permissive licence. Fine for your own cameras at home. Incompatible with
+shipping Magpie inside a closed product — in that case use YOLOX or RTMDet,
+both Apache-2.0, and see docs/roadmap.md for what their decoders need.
 `;
 
-async function main() {
-  const [url, nameArg] = process.argv.slice(2);
-
-  if (!url || url === '--help' || url === '-h') {
-    console.log(HELP.trim());
-    // Not an error: being told how to proceed is the expected outcome of
-    // running this with no arguments.
-    process.exit(url ? 0 : 1);
+function parseArgs(argv) {
+  const out = { positional: [], sha256: undefined, known: undefined };
+  for (const arg of argv) {
+    if (arg.startsWith('--sha256=')) out.sha256 = arg.slice('--sha256='.length).toLowerCase();
+    else if (arg.startsWith('--') && KNOWN[arg.slice(2)]) out.known = arg.slice(2);
+    else if (arg === '--help' || arg === '-h') out.help = true;
+    else out.positional.push(arg);
   }
+  return out;
+}
+
+async function sha256File(file) {
+  const hash = createHash('sha256');
+  // Hash from disk rather than from the stream, so what is verified is exactly
+  // what was written, not what we believe was written.
+  hash.update(await readFile(file));
+  return hash.digest('hex');
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.help || (!args.known && !args.positional.length)) {
+    console.log(HELP.trim());
+    process.exit(args.help ? 0 : 1);
+  }
+
+  const spec = args.known ? KNOWN[args.known] : undefined;
+  const url = spec ? spec.url : args.positional[0];
+  const expected = spec ? spec.sha256 : args.sha256;
 
   let parsed;
   try {
@@ -68,8 +112,8 @@ async function main() {
     process.exit(1);
   }
 
-  const filename = nameArg ?? path.basename(parsed.pathname) || 'model.onnx';
-  if (!filename.endsWith('.onnx')) {
+  const filename = spec ? spec.file : (args.positional[1] ?? path.basename(parsed.pathname));
+  if (!filename || !filename.endsWith('.onnx')) {
     console.error(`expected a .onnx filename, got "${filename}"`);
     process.exit(1);
   }
@@ -78,21 +122,28 @@ async function main() {
   const target = path.join(MODELS_DIR, filename);
   const temp = `${target}.part`;
 
+  if (spec) {
+    console.log(`${args.known}: ${spec.note}`);
+    console.log(`licence: ${spec.licence}`);
+  }
   console.log(`downloading ${url}`);
+
   const response = await fetch(url, {
     redirect: 'follow',
+    // A generic agent on purpose: nothing about this machine or its owner
+    // needs to reach the mirror.
     headers: { 'user-agent': 'magpie-setup/0.1' },
   });
   if (!response.ok || !response.body) {
     console.error(`download failed: HTTP ${response.status} ${response.statusText}`);
     if (response.status === 401 || response.status === 403) {
-      console.error('that host wants authentication. Use option 1 in --help instead.');
+      console.error('that host wants authentication. Use the export route in --help instead.');
     }
     process.exit(1);
   }
 
-  // Write to a .part file and rename on success, so an interrupted download
-  // never leaves a truncated model that fails cryptically at load time.
+  // Write to a .part file and move it into place only once it has been
+  // checked, so a truncated or wrong download never becomes the live model.
   await pipeline(Readable.fromWeb(response.body), createWriteStream(temp));
 
   const { size } = await stat(temp);
@@ -102,13 +153,33 @@ async function main() {
     process.exit(1);
   }
 
-  const { rename } = await import('node:fs/promises');
+  if (expected) {
+    const actual = await sha256File(temp);
+    if (actual !== expected) {
+      await rm(temp, { force: true });
+      console.error('CHECKSUM MISMATCH — the file has been discarded.');
+      console.error(`  expected ${expected}`);
+      console.error(`  received ${actual}`);
+      console.error('The mirror may have changed its file. Do not use it without checking why.');
+      process.exit(1);
+    }
+    console.log(`sha256 ok: ${actual}`);
+  } else {
+    console.log(`sha256: ${await sha256File(temp)}`);
+    console.log('no checksum was given to verify against; pass --sha256=<hex> to check it.');
+  }
+
+  if (spec && size !== spec.bytes) {
+    // The hash already matched, so this can only mean the table is stale.
+    console.log(`note: expected ${spec.bytes} bytes but got ${size}`);
+  }
+
   await rename(temp, target);
   console.log(`saved ${target} (${(size / 1_048_576).toFixed(1)} MB)`);
-  console.log('set plugins["detect-onnx"].model in config/config.yaml if the name differs');
+  console.log('restart Magpie; it looks here by default.');
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error('fetch-model failed:', err.message);
   process.exit(1);
 });

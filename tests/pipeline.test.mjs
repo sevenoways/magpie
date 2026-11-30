@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import os from 'node:os';
+import fsp from 'node:fs/promises';
 
 import { pointInPolygon, boxInZone, iou, boxArea } from '../packages/sdk/dist/index.js';
 import { FrameAssembler } from '../packages/pipeline/dist/frames.js';
 import { MotionDetector, regionsIntersectZones } from '../packages/pipeline/dist/motion.js';
 import { ObjectTracker } from '../packages/pipeline/dist/tracker.js';
-import { parseSegmentName } from '../packages/pipeline/dist/recorder.js';
+import {
+  parseSegmentName,
+  mp4HasSamples,
+  withSegmentBounds,
+  mp4DurationSeconds,
+} from '../packages/pipeline/dist/recorder.js';
 import { isFileSource, detectStreamArgs } from '../packages/pipeline/dist/ffmpeg.js';
 import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx/dist/yolo.js';
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
@@ -636,4 +643,126 @@ test('mergeLayers leaves the base object untouched', () => {
   const base = { plugins: { homekit: { pincode: 'XXX-XX-XXX' } } };
   mergeLayers(base, { plugins: { homekit: { pincode: '842-19-736' } } });
   assert.equal(base.plugins.homekit.pincode, 'XXX-XX-XXX', 'the tracked layer must not mutate');
+});
+
+/** Build a minimal mp4 byte sequence: ftyp, moov, then an mdat of mdatBytes. */
+function fakeMp4(mdatBytes) {
+  const box = (type, payload) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + payload.length, 0);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, payload]);
+  };
+  return Buffer.concat([
+    box('ftyp', Buffer.from('isomiso2avc1mp41', 'latin1')),
+    box('moov', Buffer.alloc(120)),
+    box('mdat', Buffer.alloc(mdatBytes)),
+  ]);
+}
+
+test('mp4HasSamples rejects the empty mp4 that ffmpeg writes on an unreadable input', async () => {
+  // The real failure was a 261-byte file: valid container, no frames, and
+  // ffmpeg still exited 0. Size alone is a crude test, so the box is checked.
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-clip-'));
+  try {
+    const empty = path.join(dir, 'empty.mp4');
+    await fsp.writeFile(empty, fakeMp4(0));
+    assert.equal(await mp4HasSamples(empty), false, 'an mdat with no payload is not a clip');
+
+    const real = path.join(dir, 'real.mp4');
+    await fsp.writeFile(real, fakeMp4(64 * 1024));
+    assert.equal(await mp4HasSamples(real), true);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('mp4HasSamples says no rather than throwing for a missing or junk file', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-clip-'));
+  try {
+    assert.equal(await mp4HasSamples(path.join(dir, 'absent.mp4')), false);
+    const junk = path.join(dir, 'junk.mp4');
+    await fsp.writeFile(junk, Buffer.alloc(32));
+    assert.equal(await mp4HasSamples(junk), false, 'a zero-size box must not loop forever');
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('withSegmentBounds ends each segment where the next one starts', () => {
+  // Measured on a real recording: a 5s setting produced 16.7s and 3.3s
+  // segments, because the muxer can only cut on a keyframe. Trusting the
+  // configured length put clip windows and retention in the wrong place.
+  const out = withSegmentBounds(
+    [
+      { path: 'b.mp4', startedAt: 20_000, size: 10 },
+      { path: 'a.mp4', startedAt: 0, size: 10 },
+      { path: 'c.mp4', startedAt: 36_000, size: 10 },
+    ],
+    5_000,
+  );
+  assert.deepEqual(
+    out.map((s) => s.path),
+    ['a.mp4', 'b.mp4', 'c.mp4'],
+    'oldest first regardless of input order',
+  );
+  assert.equal(out[0].endsAt, 20_000, 'not 5000 — the real end is the next start');
+  assert.equal(out[1].endsAt, 36_000);
+  assert.equal(out[2].endsAt, 41_000, 'only the newest falls back to the configured length');
+});
+
+test('withSegmentBounds marks only the newest segment unfinalised', () => {
+  const out = withSegmentBounds(
+    [
+      { path: 'a.mp4', startedAt: 0, size: 10 },
+      { path: 'b.mp4', startedAt: 5_000, size: 10 },
+    ],
+    5_000,
+  );
+  assert.equal(out[0].finalised, true, 'a later segment proves this one was closed');
+  assert.equal(out[1].finalised, false, 'ffmpeg still has this one open: no moov atom yet');
+});
+
+test('withSegmentBounds handles a single segment and none at all', () => {
+  assert.deepEqual(withSegmentBounds([], 5_000), []);
+  const one = withSegmentBounds([{ path: 'a.mp4', startedAt: 1_000, size: 10 }], 5_000);
+  assert.equal(one[0].finalised, false, 'the only segment is the one being written');
+  assert.equal(one[0].endsAt, 6_000);
+});
+
+test('mp4DurationSeconds reads the mvhd box', async () => {
+  // A real clip ffmpeg wrote, cut to the first 64KB, is overkill to embed, so
+  // build an mvhd by hand: version 0, timescale 1000, duration 3500 = 3.5s.
+  const mvhdPayload = Buffer.alloc(100);
+  mvhdPayload.writeUInt8(0, 0); // version
+  mvhdPayload.writeUInt32BE(1000, 12); // timescale  (base + 8)
+  mvhdPayload.writeUInt32BE(3500, 16); // duration   (base + 12)
+  const box = (type, payload) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + payload.length, 0);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, payload]);
+  };
+  const file = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-dur-')), 'a.mp4');
+  await fsp.writeFile(
+    file,
+    Buffer.concat([
+      box('ftyp', Buffer.from('isomiso2avc1mp41', 'latin1')),
+      box('moov', box('mvhd', mvhdPayload)),
+    ]),
+  );
+  assert.equal(await mp4DurationSeconds(file), 3.5);
+  await fsp.rm(path.dirname(file), { recursive: true, force: true });
+});
+
+test('mp4DurationSeconds returns null rather than throwing on junk', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-dur-'));
+  try {
+    assert.equal(await mp4DurationSeconds(path.join(dir, 'missing.mp4')), null);
+    const junk = path.join(dir, 'junk.mp4');
+    await fsp.writeFile(junk, Buffer.alloc(40));
+    assert.equal(await mp4DurationSeconds(junk), null);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
 });

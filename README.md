@@ -25,8 +25,9 @@ Honest summary of what is proven and what is not:
   object tracking, event creation, snapshots, continuous segmented recording,
   clip extraction with pre/post capture, the HTTP/WebSocket API, MJPEG live
   view, the web UI, and graceful degradation when the model or broker is
-  absent. 35 unit tests pass, and the full pipeline was run end to end against
-  a synthetic camera.
+  absent. 54 unit tests pass, and the full pipeline was run end to end against
+  a test camera: 97 events across person, car and bus, every one with a
+  snapshot, and 61 event clips of which none was unplayable or truncated.
 - **Implemented, not verified against real hardware**: the RTSP vendor presets
   (written from the documented URL schemes, but not tested against a physical
   camera of each brand), the Home Assistant MQTT bridge (no broker was
@@ -120,20 +121,31 @@ because the model downscales to its own input size regardless.
 
 ### Enabling object detection
 
-Detection needs an ONNX model in `models/`. There is no automatic download,
-deliberately — see the licensing note below.
+Detection needs an ONNX model in `models/`:
 
 ```powershell
-npm run model:fetch
+npm run model:fetch -- --yolov8n
 ```
 
-That prints the two ways to get one. The reproducible route needs Python:
+That downloads yolov8n and checks it against a pinned SHA-256 before putting it
+anywhere Magpie will load it. The checksum is the point of the command: a model
+is code that runs in a process watching your house, and Ultralytics publishes
+PyTorch weights rather than ONNX, so the file has to come from a mirror. A
+mismatch discards the download and tells you, rather than leaving a model
+behind.
+
+Export it yourself instead if you prefer — the only fully reproducible route,
+though it installs torch:
 
 ```powershell
 pip install ultralytics; yolo export model=yolov8n.pt format=onnx opset=12 imgsz=640
 ```
 
-Move the resulting `yolov8n.onnx` into `models/` and restart.
+Either way, drop `yolov8n.onnx` into `models/` and restart.
+
+Measured on a GTX 1660 with the bundled DirectML provider: **11ms per frame**,
+against 65ms on the CPU. Both produce identical detections, so the GPU buys
+throughput rather than accuracy — about 90 inferences a second against 15.
 
 > **Licensing matters here.** Ultralytics YOLOv8 is **AGPL-3.0**, not a
 > permissive licence. Fine for personal use at home; incompatible with shipping

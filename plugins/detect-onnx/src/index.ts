@@ -216,8 +216,10 @@ class OnnxDetectorPlugin implements MagpiePlugin {
     const settings = host.settings as OnnxSettings;
     // storageDir is <dataDir>/plugins/<id>; the repo root is three levels up
     // from there, which is where models/ lives.
-    const rootDir = path.resolve(host.storageDir, '..', '..', '..');
-    this.detector = new OnnxDetector(settings, host.log, rootDir);
+    // host.rootDir, not a climb out of storageDir: dataDir is often moved to a
+    // bigger disk, and deriving the install root from it sent the detector
+    // looking for the model next to the recordings instead.
+    this.detector = new OnnxDetector(settings, host.log, host.rootDir);
 
     host.registerDevices([
       {

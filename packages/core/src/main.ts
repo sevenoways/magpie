@@ -67,6 +67,7 @@ async function main(): Promise<void> {
   const plugins = new PluginManager({
     pluginsDir: path.join(ROOT, 'plugins'),
     dataDir: config.dataDir,
+    rootDir: ROOT,
     config,
     bus,
     logger,

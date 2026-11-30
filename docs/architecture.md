@@ -237,6 +237,43 @@ The third is the one worth dwelling on: it was not a logic error but a
 misjudgement about what counts as a secret, and no amount of testing the
 existing rule would have caught it.
 
+Turning detection on for the first time found three more, all in the same
+place and all of the same shape — code that trusted a value it should have
+measured:
+
+4. **Clip extraction fed ffmpeg the segment still being recorded.** An mp4 has
+   no `moov` atom until it is closed, so the concat demuxer read nothing,
+   ffmpeg exited 0, and a valid but empty 261-byte mp4 was stored as the event
+   clip. 7 of 46 clips were broken this way, and the log said "clip ready" for
+   every one. A segment is now treated as readable only once a later segment
+   exists, which is proof ffmpeg closed it.
+5. **A segment's length was assumed to be `segmentSeconds`.** It is a request,
+   not a promise: the muxer can only cut on a keyframe, so a 5s setting
+   produced 16.7s segments from a long-GOP source. Clip windows were computed
+   against times the footage did not span, and `enforceRetention` had the same
+   bug — which is worse, because under-estimating where a segment ends makes
+   event footage look ordinary and lose its long retention. Each segment's end
+   is now the next segment's start.
+6. **Success was judged by ffmpeg's exit code alone.** It exits 0 on an empty
+   output, and also on a one-frame output when only the tail of a segment was
+   available. Extraction now reads the `mdat` and `mvhd` boxes of what it wrote
+   and declines anything empty or under a second, saying which — because a UI
+   offering a clip that will not play is worse than one admitting there is no
+   clip.
+
+The honest limitation left: when an event's footage is still inside the open
+segment, there is no clip rather than a late one. Deferring extraction until
+that segment closes is the real fix and is on the roadmap.
+
+### Plugins are told where Magpie is installed
+
+`host.rootDir` exists because the detector used to find the repository by
+climbing three directories out of its own storage directory. That works only
+while `dataDir` is left at its default — and moving recordings to a bigger disk
+is the first thing anyone does. With `dataDir: D:/recordings` the detector
+looked for the model in `D:/models` and reported it missing. Install location
+and data location are different facts, so the host states both.
+
 ## What was deliberately not built
 
 - **Audio and two-way talk.** Needs careful codec negotiation and is where a
@@ -252,11 +289,11 @@ existing rule would have caught it.
 
 ## Testing
 
-35 unit tests cover the logic where correctness is subtle and testable without
+54 unit tests cover the logic where correctness is subtle and testable without
 hardware: polygon containment, IOU, frame reassembly across arbitrary chunk
 boundaries, motion detection including masks, tracker lifecycle and its
 negative cases, YOLO letterboxing and output decoding, NMS, segment name
-parsing, and stream construction.
+parsing, segment bounds, mp4 box inspection, the config override layer, HomeKit pairing-code validation, and stream construction.
 
 The full pipeline was additionally run end to end against a synthetic camera,
 confirming paced ingest at the configured frame rate, motion detection,

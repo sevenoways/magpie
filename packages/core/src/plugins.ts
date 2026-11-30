@@ -48,6 +48,8 @@ export class PluginManager {
     private readonly opts: {
       pluginsDir: string;
       dataDir: string;
+      /** Magpie's install directory, handed to plugins as host.rootDir. */
+      rootDir: string;
       config: MagpieConfig;
       bus: EventBus;
       logger: ConsoleLogger;
@@ -164,6 +166,7 @@ export class PluginManager {
       config,
       settings,
       storageDir,
+      rootDir: this.opts.rootDir,
       emit: <K extends MagpieEventName>(event: K, payload: MagpieEvents[K]) => bus.emit(event, payload),
       on: <K extends MagpieEventName>(event: K, handler: (payload: MagpieEvents[K]) => void) => {
         const dispose = bus.on(event, handler);
