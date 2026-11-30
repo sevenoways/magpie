@@ -23,10 +23,16 @@ cannot reach will not work here either.
 ### From this add-on repository
 
 GitHub Actions builds both architectures on every push to main and publishes
-them to GHCR, which is what `image:` in `config.yaml` points at. Add the
-repository under **Settings → Apps → Install app**, paste the URL, and Magpie
-appears in the app store like anything else — pulling an image in a minute
-rather than compiling TypeScript on your Raspberry Pi for twenty.
+them to GHCR, which is what `image:` in `config.yaml` points at. To add the
+repository:
+
+1. **Settings → Apps → Install app**, which opens the app store.
+2. **Menu → Repositories** — the overflow menu on that page, not the install
+   dialog in front of you.
+3. **Add**, paste the URL under **URL**, and **Add** again.
+
+Magpie then appears in the store like anything else, pulling an image in a
+minute rather than compiling TypeScript on your Raspberry Pi for twenty.
 
 Add it in the **Apps** page, not the **Marketplace**. The Marketplace is the
 former HACS and handles integrations, cards and themes; handed this URL it

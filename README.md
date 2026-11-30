@@ -189,9 +189,10 @@ Magpie ships as an add-on, which is the shortest path if you run Home Assistant
 OS or Supervised: the dashboard lands in the sidebar behind Home Assistant's own
 login, the broker is wired up for you, and clips show in the media browser.
 
-Add this repository under **Settings → Apps → Install app**, paste the URL, and
-Magpie appears in the app store. GitHub Actions publishes the images, so the
-Supervisor pulls one rather than compiling TypeScript on your Raspberry Pi.
+Add this repository from the app store: **Settings → Apps → Install app**, then
+**Menu → Repositories → Add**, and paste the URL there. Magpie then appears in
+the store. GitHub Actions publishes the images, so the Supervisor pulls one
+rather than compiling TypeScript on your Raspberry Pi.
 
 Not the Marketplace: that is the former HACS, and it installs integrations and
 dashboard cards, not apps. Pasting this URL there is refused with "holds apps,
