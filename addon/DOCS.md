@@ -24,9 +24,16 @@ cannot reach will not work here either.
 
 GitHub Actions builds both architectures on every push to main and publishes
 them to GHCR, which is what `image:` in `config.yaml` points at. Add the
-repository under **Settings → Add-ons → Add-on store → ⋮ → Repositories**, and
-Magpie appears in the store like any other add-on — pulling an image in a
-minute rather than compiling TypeScript on your Raspberry Pi for twenty.
+repository under **Settings → Apps → Install app**, paste the URL, and Magpie
+appears in the app store like anything else — pulling an image in a minute
+rather than compiling TypeScript on your Raspberry Pi for twenty.
+
+Add it in the **Apps** page, not the **Marketplace**. The Marketplace is the
+former HACS and handles integrations, cards and themes; handed this URL it
+answers "holds apps, the Marketplace does not install apps", which is correct
+and means you want the Apps page. Before Home Assistant 2026.2 apps were called
+add-ons, and the path was **Settings → Add-ons → Add-on store → ⋮ →
+Repositories**.
 
 Two things have to be true for that to work, and both are true as published:
 the repository is public, and so are the `magpie-amd64` and `magpie-aarch64`
