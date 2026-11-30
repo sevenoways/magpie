@@ -4,10 +4,10 @@ A local-first NVR and camera integration platform. Motion-gated AI object
 detection, 24/7 recording with object-aware retention, a plugin core, and
 bridges to Home Assistant and HomeKit.
 
-Built by taking the ideas that Frigate and Scrypted each get right and putting
-them in one place:
+Built on two ideas that turn out to be orthogonal — spend compute only when
+something cheap says to, and keep the core ignorant of everything specific:
 
-| From Frigate | From Scrypted |
+| Recording and detection | Core and plugins |
 | --- | --- |
 | Cheap motion detection gates expensive inference | A thin core that only hosts plugins and an event bus |
 | Zones and masks, so a passing car isn't an event | Typed device interfaces, so the core knows nothing about camera brands |

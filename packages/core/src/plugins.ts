@@ -34,8 +34,8 @@ interface LoadedPlugin {
 /**
  * Loads plugins from disk and gives each one a narrow view of the core.
  *
- * Scrypted's architecture, and the single best idea in either project: the
- * core provides hosting and a bus, nothing more. It has no notion of camera
+ * The most load-bearing decision in the whole project: the core provides
+ * hosting and a bus, nothing more. It has no notion of camera
  * brands, detector vendors or smart-home ecosystems. A plugin declares what it
  * provides and the rest of the system adapts, which is why adding HomeKit
  * support here required no change to the camera pipeline at all.

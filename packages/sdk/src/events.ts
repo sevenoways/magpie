@@ -3,8 +3,8 @@ import type { ObjectDetectionResult } from './interfaces.js';
 
 /** Lifecycle of a detection event.
  *
- *  Frigate's review model, which is the right one: raw motion is noise, and
- *  nobody wants a notification for every leaf. An event only becomes
+ *  A review model rather than a motion log: raw motion is noise, and nobody
+ *  wants a notification for every leaf. An event only becomes
  *  interesting once an object was recognised in a zone you care about, and it
  *  stays open while that object is still around. */
 export type EventState = 'new' | 'update' | 'end';

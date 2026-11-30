@@ -52,7 +52,8 @@ friction rather than adding capability.
 **Snapshot-based detection for stationary objects.** Motion-gated detection
 cannot see something that arrives and then stays still, because the background
 model absorbs it. A periodic unconditional inference — once a minute, say —
-would catch a parked car or a left parcel. Frigate has the same blind spot.
+would catch a parked car or a left parcel. Every motion-gated system has this
+blind spot; it is the cost of the gating.
 
 **Better model support.** The YOLOv8 decoder is hard-coded. Supporting YOLOX
 and RTMDet properly matters for licensing reasons as much as accuracy, since

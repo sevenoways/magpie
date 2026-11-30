@@ -33,7 +33,7 @@ export interface RecordConfig {
   /** Keep every second of footage for this many days, events or not. */
   retainDays: number;
   /** Keep footage that overlaps a detection event for this many days. The
-   *  Frigate idea: cheap long-term retention of the moments that mattered,
+   *  second clock: cheap long-term retention of the moments that mattered,
    *  short retention of everything else. */
   retainEventDays: number;
   /** Length of each segment on disk, seconds. */

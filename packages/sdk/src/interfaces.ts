@@ -2,8 +2,7 @@ import type { BoundingBox, Polygon } from './geometry.js';
 
 /** Every capability a device can advertise.
  *
- *  Borrowed from Scrypted's best idea: the core knows nothing about camera
- *  brands or detector vendors. A plugin says "this device is a VideoCamera and
+ *  The core knows nothing about camera brands or detector vendors. A plugin says "this device is a VideoCamera and
  *  a MotionSensor", and the core and UI light up the matching features. Adding
  *  a camera vendor never means touching the core. */
 export enum DeviceInterface {
@@ -33,9 +32,9 @@ export interface DeviceDescriptor {
 
 /** How to pull pixels from a camera.
  *
- *  Cameras usually publish several streams. We care about the distinction
- *  Frigate leans on: a cheap low-resolution substream is plenty for motion and
- *  detection, while the main stream is what you actually want on disk. Running
+ *  Cameras usually publish several streams, and one distinction matters: a
+ *  cheap low-resolution substream is plenty for motion and detection, while
+ *  the main stream is what you actually want on disk. Running
  *  detection against the main stream wastes an enormous amount of CPU for no
  *  accuracy gain. */
 export interface StreamSpec {

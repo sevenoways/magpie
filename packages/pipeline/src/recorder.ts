@@ -52,7 +52,7 @@ export interface RecorderOptions {
 /**
  * Continuous segmented recording, plus event clip extraction.
  *
- * Two ideas worth stealing from Frigate live here. First, record by stream copy
+ * Two ideas carry this file. First, record by stream copy
  * into short segments rather than holding one enormous file open: a crash costs
  * you ten seconds, not the day. Second, retain on two clocks — a short one for
  * everything and a long one for footage that overlaps a detection — so you can

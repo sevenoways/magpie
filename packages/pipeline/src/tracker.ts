@@ -58,8 +58,7 @@ export interface TrackerOptions {
  * Turns a stream of per-frame detections into discrete, reviewable events.
  *
  * This is the piece that makes a system pleasant rather than infuriating.
- * Frigate's insight, and it is the right one: nobody wants a notification per
- * frame, or per leaf. You want to be told "a person was in the driveway, here
+ * Nobody wants a notification per frame, or per leaf. You want to be told "a person was in the driveway, here
  * is the clip" exactly once, and you want the system to confirm the object was
  * really there before it tells you anything at all.
  */

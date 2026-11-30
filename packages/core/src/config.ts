@@ -31,7 +31,7 @@ export function localConfigPath(mainFile: string): string {
 /**
  * Read config.yaml, merge it over the defaults, and validate.
  *
- * Config is YAML on disk, like Frigate's, because a camera setup is something
+ * Config is YAML on disk because a camera setup is something
  * you want in version control and diffable — not buried in a database. The
  * merge is deliberately shallow-per-section: a camera that specifies only
  * `detect.minScore` still inherits every other detect default rather than

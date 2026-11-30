@@ -70,10 +70,9 @@ interface HapBridge extends HapAccessory {
 /**
  * HomeKit bridge.
  *
- * This is the capability Scrypted is genuinely best at and Frigate does not
- * attempt: cameras appearing natively in the Home app, with motion
- * notifications that include a thumbnail, and streams you can pull up on an
- * Apple TV. Running it as a bridge rather than one accessory per camera means
+ * The capability most recorders do not attempt: cameras appearing natively in
+ * the Home app, with motion notifications that include a thumbnail, and
+ * streams you can pull up on an Apple TV. Running it as a bridge rather than one accessory per camera means
  * a single pairing code covers every camera.
  *
  * Status: motion sensors and snapshots are the solid part. Live streaming is

@@ -44,10 +44,10 @@ interface MqttModule {
  * Home Assistant bridge over MQTT.
  *
  * Uses MQTT discovery so entities appear in Home Assistant on their own, with
- * no YAML to write on the HA side. That is the whole appeal of Frigate's HA
- * integration and it is worth matching: you point Magpie at your broker and the
- * cameras simply turn up, grouped per device, with motion and per-label
- * occupancy sensors already wired.
+ * no YAML to write on the HA side. That is the whole appeal of bridging over
+ * MQTT: you point Magpie at your broker and the cameras simply turn up,
+ * grouped per device, with motion and per-label occupancy sensors already
+ * wired.
  */
 class MqttHaPlugin implements MagpiePlugin {
   readonly id = 'mqtt-ha';

@@ -3,27 +3,25 @@
 Why Magpie is built the way it is. The decisions that were actually load-bearing,
 and the ones that were deliberately deferred.
 
-## The borrowing, specifically
+## Two ideas, and why they combine
 
-Frigate and Scrypted solve different problems well, and the interesting thing
-is that their best ideas are orthogonal — they can be combined without
-compromise.
+Magpie rests on two decisions. They address different problems, which is what
+makes them combinable without compromise.
 
-**Frigate's insight is about cost.** Object detection is expensive; motion
-detection is nearly free. So you run the cheap thing constantly and the
-expensive thing only when the cheap thing says something happened. Everything
-else in Frigate follows from that: zones exist so motion you don't care about
-doesn't trigger inference, and two-clock retention exists because the system
-already knows which seconds mattered.
+**The first is about cost.** Object detection is expensive; motion detection is
+nearly free. So you run the cheap thing constantly and the expensive thing only
+when the cheap thing says something happened. Much of the rest follows from
+that: zones exist so motion you don't care about doesn't trigger inference, and
+two-clock retention exists because the system already knows which seconds
+mattered.
 
-**Scrypted's insight is about coupling.** A camera platform that knows about
-camera brands, detector vendors and smart-home ecosystems becomes unmaintainable.
-So the core knows none of it: it hosts plugins and routes events, and a plugin
+**The second is about coupling.** A camera platform that knows about camera
+brands, detector vendors and smart-home ecosystems becomes unmaintainable. So
+the core knows none of it: it hosts plugins and routes events, and a plugin
 declares what its devices can do.
 
-Magpie takes the cost model from the first and the coupling model from the
-second. In practice this meant the HomeKit bridge was written without touching
-the camera pipeline at all, and the detector can be swapped without the core
+In practice this meant the HomeKit bridge was written without touching the
+camera pipeline at all, and the detector can be swapped without the core
 knowing.
 
 ## Flow
