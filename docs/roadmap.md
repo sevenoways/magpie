@@ -31,6 +31,20 @@ few seconds of a clip that is already longer than asked for.
 
 ## Worth doing
 
+**HomeKit from inside the add-on.** The add-on runs on Docker's bridge network
+and HomeKit announces itself over mDNS, which does not cross it, so pairing
+cannot work there as shipped. `host_network: true` fixes it and costs a port
+clash with anything else on the machine, which is why it is not the default.
+The better answer is an mDNS repeater, or asking the Supervisor for host
+networking only when the HomeKit plugin is enabled — neither of which exists
+yet.
+
+**Hardware decoding.** Motion detection decodes every sampled frame in
+software. On a Pi or an N100 with several cameras that is the ceiling, and
+VAAPI or V4L2 decode would raise it considerably. It also decides whether the
+add-on should ask for `/dev/dri`, which today it does not, because nothing
+would use it.
+
 **ONVIF discovery.** Find cameras on the network and read their stream URLs
 automatically, instead of relying on vendor presets. Mostly removes setup
 friction rather than adding capability.
