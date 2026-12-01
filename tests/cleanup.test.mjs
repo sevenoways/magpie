@@ -12,7 +12,12 @@ import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { assessCleanup, inspectDataDir, removeDataDir } from '../packages/core/dist/cleanup.js';
+import {
+  assessCleanup,
+  findStrandedDataDirs,
+  inspectDataDir,
+  removeDataDir,
+} from '../packages/core/dist/cleanup.js';
 
 const inUse = ['/share/Synology_NAS/magpie', '/data'];
 
@@ -133,4 +138,43 @@ test('Windows paths are absolute too', () => {
   const relative = assessCleanup({ target: 'magpie/old', inUse: windowsInUse });
   assert.equal(relative.ok, false);
   assert.match(relative.reason, /absolute/);
+});
+
+test('stranded directories are found by shape, not by name', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'magpie-roots-'));
+
+  // An old Magpie directory, named nothing in particular.
+  const stranded = path.join(root, 'footage-2024');
+  await mkdir(path.join(stranded, 'recordings'), { recursive: true });
+  await mkdir(path.join(stranded, 'clips'), { recursive: true });
+  await writeFile(path.join(stranded, 'recordings', 'a.mp4'), Buffer.alloc(4096));
+
+  // The one in use, which must never be offered however much it looks right.
+  const live = path.join(root, 'current');
+  await mkdir(path.join(live, 'recordings'), { recursive: true });
+  await mkdir(path.join(live, 'clips'), { recursive: true });
+
+  // Someone's media library, which has the wrong shape.
+  const library = path.join(root, 'movies');
+  await mkdir(path.join(library, 'recordings'), { recursive: true });
+  await writeFile(path.join(library, 'the-thing-1982.mkv'), Buffer.alloc(8));
+
+  // And a directory called magpie that is not one. Name counts for nothing.
+  const decoy = path.join(root, 'magpie-backup');
+  await mkdir(decoy, { recursive: true });
+  await writeFile(path.join(decoy, 'notes.txt'), Buffer.alloc(4));
+
+  const found = await findStrandedDataDirs({ roots: [root], inUse: [live, path.join(root, 'db')] });
+
+  assert.deepEqual(
+    found.map((f) => f.path),
+    [stranded],
+    'only the one with Magpie\'s shape, and not the live one',
+  );
+  assert.equal(found[0].bytes, 4096);
+});
+
+test('a missing root is not an error', async () => {
+  const found = await findStrandedDataDirs({ roots: ['/not/here', '/also/not'], inUse: ['/data'] });
+  assert.deepEqual(found, []);
 });

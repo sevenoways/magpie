@@ -10,12 +10,17 @@ import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
 import { addCamera, removeCamera, saveZones } from './config.js';
-import { assessCleanup, inspectDataDir, removeDataDir } from './cleanup.js';
+import {
+  assessCleanup,
+  findStrandedDataDirs,
+  inspectDataDir,
+  removeDataDir,
+} from './cleanup.js';
 
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -484,16 +489,45 @@ export class ApiServer {
 
   /** Footage stranded by a move, if there is any. */
   private async getPreviousStorage(res: http.ServerResponse): Promise<void> {
-    const previous = this.opts.previousDataDir;
-    if (!previous) {
-      sendJson(res, 200, { present: false });
-      return;
-    }
-    const report = await inspectDataDir(previous);
+    const candidates = await this.strandedDirectories();
+    const first = candidates[0];
     sendJson(res, 200, {
-      present: report.exists && (report.entries.length > 0 || report.unexpected.length > 0),
-      ...report,
+      present: candidates.length > 0,
+      candidates,
+      // The first candidate flattened into the response, because the dashboard
+      // deals with one at a time and this keeps it from having to choose.
+      ...(first ?? { path: '', exists: false, entries: [], unexpected: [], bytes: 0 }),
     });
+  }
+
+  /**
+   * Directories that look like Magpie's and are not in use.
+   *
+   * Computed on every request rather than cached: this list is what cleanup is
+   * allowed to touch, so it must describe the disk as it is now, not as it was
+   * when the server started.
+   */
+  private async strandedDirectories(): Promise<
+    Array<Awaited<ReturnType<typeof inspectDataDir>>>
+  > {
+    const inUse = [this.opts.config.dataDir, this.opts.databaseDir ?? this.opts.config.dataDir];
+    const results: Array<Awaited<ReturnType<typeof inspectDataDir>>> = [];
+
+    // What the server recorded, if it recorded anything.
+    const previous = this.opts.previousDataDir;
+    if (previous && assessCleanup({ target: previous, inUse }).ok) {
+      const report = await inspectDataDir(previous);
+      if (report.exists && report.entries.length) results.push(report);
+    }
+
+    // And whatever is lying around in the places footage is kept. An install
+    // that moved before any of this existed has nothing recorded at all.
+    const roots = [path.dirname(this.opts.config.dataDir), '/media', '/share'];
+    for (const found of await findStrandedDataDirs({ roots, inUse })) {
+      if (!results.some((r) => r.path === found.path)) results.push(found);
+    }
+
+    return results;
   }
 
   /**
@@ -505,12 +539,6 @@ export class ApiServer {
    * dashboard behind ingress has no user accounts of its own to trust.
    */
   private async cleanupStorage(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const previous = this.opts.previousDataDir;
-    if (!previous) {
-      sendJson(res, 404, { error: 'there is no previous data directory to remove' });
-      return;
-    }
-
     let body: { confirm?: boolean; path?: string };
     try {
       body = JSON.parse(await readBody(req)) as typeof body;
@@ -522,17 +550,27 @@ export class ApiServer {
       sendJson(res, 400, { error: 'confirm must be true' });
       return;
     }
-    // The path is checked against the recorded one rather than used: it means
-    // the caller is deleting what it thinks it is deleting.
-    if (body.path && body.path !== previous) {
+    // The target must be one the server itself just offered. The request says
+    // which, so the caller can be sure of what it is deleting, but it cannot
+    // name anything the server did not already find and approve.
+    const candidates = await this.strandedDirectories();
+    if (!candidates.length) {
+      sendJson(res, 404, { error: 'there is no stranded data directory to remove' });
+      return;
+    }
+    const chosen = body.path
+      ? candidates.find((c) => c.path === body.path)
+      : candidates[0];
+    if (!chosen) {
       sendJson(res, 409, {
-        error: `this server's previous data directory is ${previous}, not ${body.path}`,
+        error: `${body.path} is not one of the directories this server found: ` +
+          candidates.map((c) => c.path).join(', '),
       });
       return;
     }
 
     const verdict = assessCleanup({
-      target: previous,
+      target: chosen.path,
       inUse: [this.opts.config.dataDir, this.opts.databaseDir ?? this.opts.config.dataDir],
     });
     if (!verdict.ok) {

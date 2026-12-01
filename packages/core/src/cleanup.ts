@@ -200,6 +200,56 @@ export async function removeDataDir(target: string): Promise<{ removed: string[]
   return { removed, bytes };
 }
 
+/**
+ * Find data directories Magpie is no longer using.
+ *
+ * Remembering where footage went last time only helps from the moment the
+ * remembering exists: an install that moved its storage before this was
+ * written has nothing recorded, and its old directory stays invisible. So the
+ * mapped roots are also scanned, one level deep, for directories that have
+ * Magpie's shape.
+ *
+ * Shape, not name. A directory counts only if it holds Magpie's own
+ * subdirectories and nothing else at all, which is a far stronger claim than
+ * matching "magpie" in a path, and it is the same test that later decides
+ * whether removal is allowed.
+ */
+export async function findStrandedDataDirs(opts: {
+  roots: string[];
+  inUse: string[];
+}): Promise<DirectoryReport[]> {
+  const found: DirectoryReport[] = [];
+  const seen = new Set<string>();
+
+  for (const root of opts.roots) {
+    let names: string[];
+    try {
+      names = await readdir(root);
+    } catch {
+      continue;
+    }
+
+    for (const name of names) {
+      const candidate = path.join(root, name);
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+
+      if (!assessCleanup({ target: candidate, inUse: opts.inUse }).ok) continue;
+
+      const report = await inspectDataDir(candidate);
+      if (!report.exists || report.unexpected.length) continue;
+      // One stray directory with a familiar name is not enough: it has to
+      // hold the directories a running Magpie creates.
+      const hasFootage = report.entries.includes('recordings') || report.entries.includes('clips');
+      if (!hasFootage) continue;
+
+      found.push(report);
+    }
+  }
+
+  return found.sort((a, b) => b.bytes - a.bytes);
+}
+
 /** Bytes used below a directory. Walked rather than stat'd, because the size
  *  of a directory entry says nothing about what is under it. */
 async function directorySize(target: string): Promise<number> {
