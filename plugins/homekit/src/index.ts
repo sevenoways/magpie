@@ -121,7 +121,10 @@ class HomeKitPlugin implements MagpiePlugin {
     // is the only safe behaviour.
     const pincode = this.settings.pincode;
     if (!pincode) {
-      host.log.error(
+      // Not an error: a HomeKit bridge nobody has configured is a setting left
+      // alone, and logging it in red on every start of an add-on that is
+      // working perfectly teaches people to ignore the log.
+      host.log.info(
         'HomeKit not published: set plugins.homekit.pincode in config.yaml to a code of your ' +
           'own, eight digits in the form 123-45-678',
       );
