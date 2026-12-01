@@ -107,13 +107,18 @@ export function suggestCameras(
   if (!streamable.length) return [];
 
   // A camera publishes several profiles of one view; an NVR publishes profiles
-  // for different cameras. Telling them apart by name is the only signal the
-  // protocol gives, and grouping by it is right in both cases: a camera's
-  // profiles are usually "mainStream"/"subStream" and so land together, while
-  // an NVR's are named per channel and land apart.
+  // for different cameras, and the two have to come out as one camera and
+  // several.
+  //
+  // The signal is the stream path, not the profile name. A Reolink recorder
+  // names its profiles Profile000_MainStream and Profile001_SubStream — the
+  // same channel, but nothing in those names says so — while their paths are
+  // /Preview_01_main and /Preview_01_sub, which say it plainly. Vendors vary
+  // the naming endlessly and vary the paths much less, because the path is
+  // what addresses the channel.
   const groups = new Map<string, OnvifProfile[]>();
   for (const profile of streamable) {
-    const key = channelKey(profile.name);
+    const key = channelOf(profile) ?? channelKey(profile.name);
     const list = groups.get(key);
     if (list) list.push(profile);
     else groups.set(key, [profile]);
@@ -128,8 +133,13 @@ export function suggestCameras(
     const sorted = [...profiles].sort((a, b) => area(b) - area(a));
     const main = sorted[0]!;
     const sub = sorted.length > 1 ? sorted[sorted.length - 1]! : undefined;
-    const id = multi ? `${base}-${slug(key) || index + 1}` : base;
-    const name = multi ? `${device.model ?? device.host} ${key}` : (device.model ?? device.host);
+    // A channel number makes a far better id than a profile token: it is what
+    // the recorder's own interface calls the camera, so "rln8-410-ch2" means
+    // something to the person reading their config.
+    const numeric = /^\d+$/.test(key);
+    const label = numeric ? `channel ${key}` : key;
+    const id = multi ? `${base}-${numeric ? `ch${key}` : slug(key) || index + 1}` : base;
+    const name = multi ? `${device.model ?? device.host} ${label}` : (device.model ?? device.host);
 
     const options: { main: string; sub?: string } = { main: withoutCredentials(main.streamUri!) };
     const secrets: { main: string; sub?: string } = {
@@ -152,6 +162,40 @@ export function suggestCameras(
 
 function area(profile: OnvifProfile): number {
   return (profile.width ?? 0) * (profile.height ?? 0);
+}
+
+/**
+ * The channel a stream URL addresses, if it says.
+ *
+ * Every pattern here is one a real device uses:
+ *   /Preview_01_main            Reolink recorders
+ *   /h264Preview_01_main        Reolink cameras
+ *   /Streaming/Channels/101     Hikvision — 1 is the channel, 01 the stream
+ *   ?channel=2&subtype=1        Dahua and its many relatives
+ *   /cam/realmonitor?channel=2  the same, spelled out
+ */
+export function channelOf(profile: OnvifProfile): string | undefined {
+  const uri = profile.streamUri;
+  if (!uri) return undefined;
+  let path: string;
+  try {
+    const url = new URL(uri);
+    path = url.pathname + url.search;
+  } catch {
+    path = uri;
+  }
+
+  const patterns = [
+    /(?:h264)?Preview_(\d{1,2})_/i,
+    /channel\s*=\s*(\d{1,2})/i,
+    /\/Streaming\/Channels\/(\d)\d{2}\b/i,
+    /\/ch(?:annel)?(\d{1,2})[_/-]/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(path);
+    if (match) return String(Number(match[1]));
+  }
+  return undefined;
 }
 
 /**

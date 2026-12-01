@@ -22,7 +22,7 @@ import {
   withCredentials,
   withoutCredentials,
 } from '../plugins/discover-onvif/dist/onvif.js';
-import { suggestCameras } from '../plugins/discover-onvif/dist/index.js';
+import { channelOf, suggestCameras } from '../plugins/discover-onvif/dist/index.js';
 import { addCamera } from '../packages/core/dist/config.js';
 
 const CAMERA_PROFILES = `<?xml version="1.0"?>
@@ -103,9 +103,11 @@ test("an NVR's channels come out as separate cameras, not separate streams", () 
   );
 
   assert.equal(cameras.length, 2, 'four profiles, two channels, two cameras');
+  // Grouped from the ch1_/ch2_ in the paths, and named for the channel
+  // rather than for whatever the profile happened to be called.
   assert.deepEqual(
     cameras.map((c) => c.id),
-    ['nvr-8ch-channel1', 'nvr-8ch-channel2'],
+    ['nvr-8ch-ch1', 'nvr-8ch-ch2'],
   );
   // Each channel keeps its own pair, biggest first.
   assert.equal(cameras[0].options.main, 'rtsp://192.168.1.10:554/ch1_main');
@@ -113,6 +115,46 @@ test("an NVR's channels come out as separate cameras, not separate streams", () 
   assert.equal(cameras[1].options.main, 'rtsp://192.168.1.10:554/ch2_main');
   // No credentials given, so nothing is destined for the override file.
   assert.equal(cameras[0].secrets, undefined);
+});
+
+test('a recorder whose profile names hide the channel is grouped by its paths', () => {
+  // Verbatim from a Reolink RLN8-410. The names put every profile in its own
+  // group — Profile000 and Profile001 share nothing once the stream role is
+  // stripped — while the paths say which channel each one is.
+  const profiles = [
+    { token: '000', name: 'Profile000_MainStream', width: 5120, height: 1920, fps: 20,
+      streamUri: 'rtsp://192.168.1.2:554/Preview_01_main' },
+    { token: '001', name: 'Profile001_SubStream', width: 1920, height: 720, fps: 20,
+      streamUri: 'rtsp://192.168.1.2:554/Preview_01_sub' },
+    { token: '010', name: 'Profile010_MainStream', width: 5120, height: 1920, fps: 20,
+      streamUri: 'rtsp://192.168.1.2:554/Preview_02_main' },
+    { token: '011', name: 'Profile011_SubStream', width: 1920, height: 720, fps: 20,
+      streamUri: 'rtsp://192.168.1.2:554/Preview_02_sub' },
+  ];
+
+  const cameras = suggestCameras(
+    { host: '192.168.1.2', port: 8000, model: 'RLN8-410', manufacturer: 'REOLINK', profiles },
+    {},
+  );
+
+  assert.equal(cameras.length, 2, 'two channels, not four profiles');
+  assert.deepEqual(cameras.map((c) => c.id), ['rln8-410-ch1', 'rln8-410-ch2']);
+  assert.deepEqual(cameras.map((c) => c.name), ['RLN8-410 channel 1', 'RLN8-410 channel 2']);
+  // And each one detects on its substream, which is the entire point: 1920x720
+  // instead of 5120x1920 is roughly seven times less to decode per frame.
+  assert.equal(cameras[0].options.main, 'rtsp://192.168.1.2:554/Preview_01_main');
+  assert.equal(cameras[0].options.sub, 'rtsp://192.168.1.2:554/Preview_01_sub');
+  assert.equal(cameras[1].options.main, 'rtsp://192.168.1.2:554/Preview_02_main');
+  assert.equal(cameras[1].options.sub, 'rtsp://192.168.1.2:554/Preview_02_sub');
+});
+
+test('channels are read from the paths real vendors use', () => {
+  const channel = (streamUri) => channelOf({ token: 't', name: 'n', streamUri });
+  assert.equal(channel('rtsp://h/Preview_01_main'), '1');
+  assert.equal(channel('rtsp://h/h264Preview_02_sub'), '2');
+  assert.equal(channel('rtsp://h/Streaming/Channels/301'), '3');
+  assert.equal(channel('rtsp://h/cam/realmonitor?channel=4&subtype=1'), '4');
+  assert.equal(channel('rtsp://h/live/stream1'), undefined, 'no guessing when it does not say');
 });
 
 test('the security digest is sha1 over nonce, created and password', () => {
