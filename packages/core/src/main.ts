@@ -97,7 +97,15 @@ async function main(): Promise<void> {
     logger.warn('no plugins loaded — run `npm run build` so the plugin dist/ folders exist');
   }
 
-  const cameras = new CameraManager({ config, bus, store, plugins, log: logger, timeoutFlag });
+  const cameras = new CameraManager({
+    config,
+    configFile: file,
+    bus,
+    store,
+    plugins,
+    log: logger,
+    timeoutFlag,
+  });
   await cameras.startAll();
 
   // Bridges sync after cameras, so they advertise devices that already exist.

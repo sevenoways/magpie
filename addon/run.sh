@@ -23,12 +23,15 @@ if ! bashio::fs.file_exists "${CONFIG_FILE}"; then
 fi
 
 # The broker, if the Supervisor has one and the override file does not exist
-# yet. Written once and never touched again: it is an ordinary file after
+# yet. bashio::services.available prints "Got unexpected response from the
+# API: Service not enabled" at ERROR level when there is simply no broker,
+# which is a normal state and not an error, so its output is discarded and
+# only its exit code is used. Written once and never touched again: it is an ordinary file after
 # this, and silently rewriting a file the user has since edited would be worse
 # than making them fill in three lines.
 if bashio::fs.file_exists "${LOCAL_FILE}"; then
   bashio::log.info "Using the existing ${LOCAL_FILE} for credentials."
-elif bashio::services.available "mqtt"; then
+elif bashio::services.available "mqtt" >/dev/null 2>&1; then
   bashio::log.info "Found a Home Assistant MQTT service; writing ${LOCAL_FILE}."
   {
     echo "# Written once by the Magpie add-on from the Supervisor's MQTT service."

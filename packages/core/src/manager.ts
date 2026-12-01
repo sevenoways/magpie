@@ -34,6 +34,8 @@ export class CameraManager {
   constructor(
     private readonly opts: {
       config: MagpieConfig;
+      /** Only for telling the user where to put a camera. */
+      configFile: string;
       bus: EventBus;
       store: EventStore;
       plugins: PluginManager;
@@ -47,7 +49,7 @@ export class CameraManager {
     const enabled = config.cameras.filter((c) => c.enabled !== false);
 
     if (!enabled.length) {
-      log.warn('no cameras configured; add one to config/config.yaml');
+      log.warn(`no cameras configured; add one to ${this.opts.configFile}`);
     }
 
     for (const camera of enabled) {
