@@ -81,7 +81,9 @@ export class SupervisedFfmpeg extends EventEmitter {
       if (this.stopped) return;
       // Exit code 0 still means the stream ended, which for a live camera is a
       // failure we want to recover from.
-      const tail = this.stderrTail.join('').trim().split('\n').slice(-3).join(' | ');
+      const tail = redactSecrets(
+        this.stderrTail.join('').trim().split('\n').slice(-3).join(' | '),
+      );
       log.warn(`[${scope}] ffmpeg exited (code ${code}). ${tail}`);
       this.stderrTail = [];
       this.scheduleRespawn();
@@ -271,6 +273,22 @@ function runCapture(bin: string, args: string[]): Promise<string> {
     child.on('error', () => resolve(out));
     child.on('close', () => resolve(out));
   });
+}
+
+/**
+ * Strip credentials out of text before it is logged.
+ *
+ * ffmpeg repeats the URL it was given in its own error messages, and an RTSP
+ * URL carries the camera's password. Those messages go straight to the add-on
+ * log — which is read in a browser, downloaded, and pasted into forum posts
+ * and bug reports by people asking for help. A camera that could not connect
+ * was therefore publishing its own password to whoever the owner asked for
+ * support, in the very log they were told to send.
+ *
+ * Global, because a single line mentions the URL more than once.
+ */
+export function redactSecrets(text: string): string {
+  return text.replace(/\/\/[^/\s@]*@/g, '//***:***@');
 }
 
 /** Report the ffmpeg version string, or null if the binary is unusable. */

@@ -17,7 +17,7 @@ import {
   clipWaitMs,
   mp4IsComplete,
 } from '../packages/pipeline/dist/recorder.js';
-import { isFileSource, detectStreamArgs } from '../packages/pipeline/dist/ffmpeg.js';
+import { isFileSource, detectStreamArgs, redactSecrets } from '../packages/pipeline/dist/ffmpeg.js';
 import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx/dist/yolo.js';
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
 import { redactOptions } from '../packages/core/dist/api.js';
@@ -897,4 +897,28 @@ test('mp4IsComplete rejects junk and a missing file without throwing', async () 
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('credentials never reach the log, however ffmpeg phrases it', () => {
+  // Verbatim shape of what a failing camera wrote into the add-on log, which
+  // is the log people download and paste into bug reports. The URL appears
+  // twice in one line, so a non-global replace leaves the password in plain
+  // sight while looking like it worked.
+  const line =
+    '[tcp @ 0x5580a2bec0] Connection to tcp://192.168.1.2:554?timeout=5000000 failed: ' +
+    'No route to host | rtsp://viewer:hunter2@192.168.1.2:554/Preview_01_main: No route to host | ' +
+    'rtsp://viewer:hunter2@192.168.1.2:554/Preview_01_sub: No route to host';
+
+  const safe = redactSecrets(line);
+  assert.ok(!safe.includes('hunter2'), 'no copy of the password survives');
+  assert.equal(safe.match(/\/\/\*\*\*:\*\*\*@/g)?.length, 2, 'both copies are masked');
+  // The useful part is untouched: an error nobody can read is not an
+  // improvement on one that leaks.
+  assert.ok(safe.includes('No route to host'));
+  assert.ok(safe.includes('192.168.1.2:554/Preview_01_main'));
+
+  // Percent-encoded characters in a password are still a password.
+  assert.ok(!redactSecrets('rtsp://user:p%40ss%2Fword@host/x').includes('p%40ss'));
+  // And text with no credentials is returned unchanged.
+  assert.equal(redactSecrets('rtsp://192.168.1.2:554/x'), 'rtsp://192.168.1.2:554/x');
 });

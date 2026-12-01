@@ -405,6 +405,8 @@ function pickStream(streams: StreamSpec[], purpose: 'detect' | 'record'): Stream
 
 /** Strip credentials before a URL reaches a log line. */
 export function redact(url: string): string {
-  return url.replace(/\/\/[^/@]*@/, '//***:***@');
+  // Global: one string can carry the URL more than once, and a single
+  // unredacted copy is as bad as none.
+  return url.replace(/\/\/[^/\s@]*@/g, '//***:***@');
 }
 
