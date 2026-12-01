@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiUrl, relativeTime, type CameraSummary, type DetectionEvent } from '../api';
+import { LiveStream } from './LiveStream';
 
 interface Props {
   camera: CameraSummary;
@@ -27,22 +28,31 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
 
   // Remount the <img> when switching modes so the browser drops the previous
   // connection rather than holding a dead MJPEG socket open.
+  const [liveFailed, setLiveFailed] = useState(false);
   const streamKey = `${camera.id}-${live ? 'live' : 'still'}`;
 
   useEffect(() => {
-    if (live || !online) return;
+    if ((live && !liveFailed) || !online) return;
     const timer = setInterval(() => setStillTick((n) => n + 1), STILL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [live, online]);
+  }, [live, liveFailed, online]);
 
   useEffect(() => {
     setFailed(false);
   }, [streamKey, stillTick]);
 
+  // Stills only. The live view is read by LiveStream, which parses the
+  // multipart stream itself because an <img> cannot once a proxy has stripped
+  // the boundary from the content-type.
   const src = useMemo(() => {
-    if (!online) return undefined;
-    return live ? api.streamUrl(camera.id) : apiUrl(`/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`);
+    if (!online || live) return undefined;
+    return apiUrl(`/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`);
   }, [camera.id, live, online, stillTick]);
+
+  // A live view that cannot run falls back to stills rather than to a
+  // placeholder: a picture every few seconds beats "no picture available".
+  const handleLiveFallback = useCallback(() => setLiveFailed(true), []);
+  const showLive = live && online && !liveFailed;
 
   const statusTone =
     camera.status === 'online' ? 'ok' : camera.status === 'error' ? 'error' : undefined;
@@ -50,12 +60,21 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
   return (
     <article className="camera" data-motion={camera.motion ? 'true' : 'false'}>
       <div className="camera-video">
-        {src && !failed ? (
+        {showLive ? (
+          <>
+            <LiveStream
+              cameraId={camera.id}
+              alt={`${camera.name} live view`}
+              onFallback={handleLiveFallback}
+            />
+            <DetectionOverlay events={liveEvents} />
+          </>
+        ) : src && !failed ? (
           <>
             <img
               key={streamKey}
               src={src}
-              alt={`${camera.name} live view`}
+              alt={`${camera.name} view`}
               onError={() => setFailed(true)}
             />
             <DetectionOverlay events={liveEvents} />

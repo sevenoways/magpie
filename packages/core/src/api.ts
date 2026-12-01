@@ -14,7 +14,7 @@ import { addCamera, removeCamera, saveZones } from './config.js';
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -323,6 +323,14 @@ export class ApiServer {
     const fps = Math.min(Math.max(Number(new URL(req.url ?? '', 'http://x').searchParams.get('fps') ?? 4), 1), 15);
     res.writeHead(200, {
       'content-type': `multipart/x-mixed-replace; boundary=${MJPEG_BOUNDARY}`,
+      // The same boundary again, in a header of its own.
+      //
+      // Home Assistant's ingress proxy rewrites the content-type to bare
+      // "multipart/x-mixed-replace" and drops the boundary parameter, which
+      // leaves a client unable to parse a stream whose body is perfectly
+      // intact. A custom header passes through untouched, so the dashboard can
+      // find the boundary either way.
+      'x-magpie-boundary': MJPEG_BOUNDARY,
       'cache-control': 'no-store',
       connection: 'close',
     });
