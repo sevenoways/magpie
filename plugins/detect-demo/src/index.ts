@@ -8,6 +8,9 @@ import {
 } from '@magpie/sdk';
 
 interface DemoSettings {
+  /** Opt in explicitly. Everything this plugin reports is invented, so it
+   *  stays out of the way until someone asks for it by name. */
+  enabled?: boolean;
   /** Label to emit. */
   label?: string;
   /** Confidence to report. */
@@ -83,11 +86,25 @@ class DemoDetectorPlugin implements MagpiePlugin {
 
   async onLoad(host: PluginHost): Promise<void> {
     const settings = host.settings as DemoSettings;
+
+    // Off unless asked for.
+    //
+    // This plugin invents detections. Loading by default made it the detector
+    // on a real system — it registers before the ONNX one, so it won a
+    // first-match lookup — and every event on that dashboard was fabricated,
+    // at the fixed score this returns, while a perfectly good model sat warm
+    // and unused. A tool for exercising the pipeline without a model has no
+    // business being the default answer to "detect objects".
+    if (settings.enabled !== true) {
+      host.log.debug('synthetic detector is off; set plugins["detect-demo"].enabled to use it');
+      return;
+    }
+
     this.detector = new DemoDetector(settings);
 
     host.log.warn(
-      'synthetic detector is active: every "detection" it reports is fabricated. ' +
-        'Disable plugins["detect-demo"] for real use.',
+      'synthetic detector is active: every "detection" it reports is fabricated, ' +
+        'including its score. Unset plugins["detect-demo"].enabled for real use.',
     );
 
     host.registerDevices([

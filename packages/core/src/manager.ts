@@ -15,6 +15,12 @@ import type { EventStore } from './store.js';
 import type { PluginManager } from './plugins.js';
 import { resolveCameraConfig } from './config.js';
 
+/** Detectors that make their results up. Named rather than inferred: a
+ *  plugin that fabricates data should have to say so. */
+function isSynthetic(deviceId: string): boolean {
+  return deviceId === 'detector-demo';
+}
+
 /** How often to run the retention sweep. Hourly is frequent enough to keep
  *  disk use bounded without re-walking every segment directory constantly. */
 const RETENTION_INTERVAL_MS = 3_600_000;
@@ -168,14 +174,35 @@ export class CameraManager {
    */
   private resolveDetector(): ObjectDetector | undefined {
     if (this.detector) return this.detector;
-    const found = this.opts.plugins.findDevice<ObjectDetector>((d) =>
-      d.interfaces.includes(DeviceInterface.ObjectDetector),
-    );
-    if (found) {
-      this.detector = found;
-      this.opts.log.info('object detector attached');
+
+    // Real detectors first.
+    //
+    // This used to take the first device advertising ObjectDetector, and
+    // plugins register in directory order, so detect-demo — which fabricates
+    // every detection — beat detect-onnx on a system that had both. The
+    // dashboard filled with convincing events that never happened. A fallback
+    // must never outrank the thing it is a fallback for.
+    const candidates = this.opts.plugins
+      .allDevices()
+      .filter((d) => d.interfaces.includes(DeviceInterface.ObjectDetector))
+      .sort((a, b) => Number(isSynthetic(a.id)) - Number(isSynthetic(b.id)));
+
+    for (const candidate of candidates) {
+      const live = this.opts.plugins.getDevice<ObjectDetector>(candidate.id);
+      if (!live) continue;
+      this.detector = live;
+      if (isSynthetic(candidate.id)) {
+        this.opts.log.warn(
+          `object detector attached: ${candidate.id}, which invents its detections. ` +
+            'Install a real one — npm run detector:install — or events will be fiction.',
+        );
+      } else {
+        this.opts.log.info(`object detector attached: ${candidate.id}`);
+      }
+      return live;
     }
-    return found;
+
+    return undefined;
   }
 
   /** Clear the cached detector, e.g. after a plugin reload. */
