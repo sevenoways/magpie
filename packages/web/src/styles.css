@@ -455,6 +455,18 @@ button:focus-visible {
   .split {
     grid-template-columns: 1fr;
   }
+
+  /* The selected event goes above the list, not after it. Stacked, the detail
+     panel lands below every event in the list, so on a phone a tap appeared to
+     do nothing at all — the preview was there, a thousand pixels down. */
+  .split .review-detail {
+    order: -1;
+  }
+
+  /* And the video gets the width it now has. */
+  .split .player {
+    width: 100%;
+  }
 }
 
 .stack {

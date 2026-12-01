@@ -131,7 +131,10 @@ export function EventReview({ events, cameras }: Props): JSX.Element {
         )}
       </section>
 
-      <section className="panel">
+      {/* review-detail, so a narrow screen can put this above the list: see
+          styles.css. Below 1040px the two columns stack, and a preview that
+          renders after forty-seven events is a preview nobody will find. */}
+      <section className="panel review-detail">
         <div className="panel-head">
           <h2>{selected ? `${selected.label} on ${cameraName(selected.cameraId)}` : 'Nothing selected'}</h2>
         </div>
