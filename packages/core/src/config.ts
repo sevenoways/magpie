@@ -321,6 +321,42 @@ function blockStyle(node: unknown): void {
   }
 }
 
+/**
+ * Remove a camera from config.yaml and from the override file.
+ *
+ * The counterpart to addCamera, and it has to clear both: leaving the
+ * credentialed half behind would keep a password on disk for a camera that no
+ * longer exists, and leaving the tracked half behind would bring the camera
+ * back on the next start.
+ *
+ * Footage is not touched. Deleting a camera's recordings because its entry was
+ * removed would be an unpleasant surprise, and retention will clear them on
+ * its own schedule.
+ */
+export async function removeCamera(
+  mainFile: string,
+  cameraId: string,
+): Promise<{ removedFrom: string[] }> {
+  const absolute = path.resolve(mainFile);
+  const removedFrom: string[] = [];
+
+  for (const file of [absolute, localConfigPath(absolute)]) {
+    const doc = await readYamlDocument(file);
+    if (!doc) continue;
+    const index = cameraIndex(doc, cameraId);
+    if (index === -1) continue;
+    const cameras = doc.get('cameras') as YAML.YAMLSeq;
+    cameras.delete(index);
+    await writeFile(file, doc.toString({ lineWidth: 100 }), 'utf8');
+    removedFrom.push(file);
+  }
+
+  if (!removedFrom.length) {
+    throw new Error(`camera "${cameraId}" is not in ${path.basename(absolute)}`);
+  }
+  return { removedFrom };
+}
+
 /** A fresh override file, with the explanation at the top: it is created
  *  automatically, and someone will find it later wondering what it is. */
 function newLocalDocument(): YAML.Document {

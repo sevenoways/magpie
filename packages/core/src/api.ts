@@ -9,7 +9,7 @@ import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
-import { addCamera, saveZones } from './config.js';
+import { addCamera, removeCamera, saveZones } from './config.js';
 
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
@@ -191,6 +191,9 @@ export class ApiServer {
     }
     if ((match = /^\/api\/cameras\/([^/]+)\/stream\.mjpeg$/.exec(route))) {
       return this.streamMjpeg(match[1]!, req, res);
+    }
+    if ((match = /^\/api\/cameras\/([^/]+)$/.exec(route)) && req.method === 'DELETE') {
+      return this.deleteCamera(match[1]!, res);
     }
     if ((match = /^\/api\/cameras\/([^/]+)\/zones$/.exec(route)) && req.method === 'POST') {
       return this.saveZones(match[1]!, req, res);
@@ -445,6 +448,19 @@ export class ApiServer {
    * runs when someone presses the button, and nothing but the request itself
    * is sent.
    */
+  /** Take a camera out of the configuration. Its footage stays where it is. */
+  private async deleteCamera(cameraId: string, res: http.ServerResponse): Promise<void> {
+    try {
+      const result = await removeCamera(this.opts.configFile, cameraId);
+      this.opts.log.info(
+        `camera ${cameraId} removed from ${result.removedFrom.map((f) => path.basename(f)).join(' and ')}`,
+      );
+      sendJson(res, 200, { ok: true, id: cameraId, restartRequired: true });
+    } catch (err) {
+      sendJson(res, 404, { error: (err as Error).message });
+    }
+  }
+
   private async checkForUpdate(res: http.ServerResponse): Promise<void> {
     const settings = this.opts.config.updates;
     if (!settings?.enabled) {

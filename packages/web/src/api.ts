@@ -175,6 +175,14 @@ export const api = {
   },
   /** Ask one address what cameras it has. The reply carries no password,
    *  even though the request did. */
+  removeCamera: async (cameraId: string): Promise<void> => {
+    const response = await fetch(apiUrl(`/api/cameras/${cameraId}`), { method: 'DELETE' });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not remove camera: ${response.status}`);
+    }
+  },
+
   /** Only called when someone presses the button; never on a timer. */
   checkForUpdate: () => getJson<UpdateCheck>('/api/update/check'),
 

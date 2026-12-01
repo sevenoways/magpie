@@ -23,7 +23,7 @@ import {
   withoutCredentials,
 } from '../plugins/discover-onvif/dist/onvif.js';
 import { channelOf, suggestCameras } from '../plugins/discover-onvif/dist/index.js';
-import { addCamera } from '../packages/core/dist/config.js';
+import { addCamera, removeCamera } from '../packages/core/dist/config.js';
 
 const CAMERA_PROFILES = `<?xml version="1.0"?>
 <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope">
@@ -280,4 +280,31 @@ test('a camera is written clean to config.yaml and secret to config.local.yaml',
     () => addCamera(file, { id: 'front door', options: { main: 'rtsp://x' } }),
     /letters, digits/,
   );
+});
+
+test('a removed camera leaves neither file holding it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'magpie-rm-'));
+  const file = path.join(dir, 'config.yaml');
+  await writeFile(file, 'port: 8080\ncameras: []\n', 'utf8');
+
+  await addCamera(
+    file,
+    { id: 'gate', name: 'Gate', options: { main: 'rtsp://h/main' } },
+    { main: 'rtsp://u:p@h/main' },
+  );
+  await addCamera(file, { id: 'shed', options: { main: 'rtsp://h/shed' } });
+
+  await removeCamera(file, 'gate');
+
+  const tracked = await readFile(file, 'utf8');
+  assert.ok(!tracked.includes('gate'), 'gone from the tracked file');
+  assert.match(tracked, /id: shed/, 'the other camera is untouched');
+
+  // And the credential goes with it: leaving it behind would keep a password
+  // on disk for a camera that no longer exists.
+  const local = await readFile(path.join(dir, 'config.local.yaml'), 'utf8');
+  assert.ok(!local.includes('gate'));
+  assert.ok(!local.includes('u:p@h'));
+
+  await assert.rejects(() => removeCamera(file, 'gate'), /is not in config\.yaml/);
 });

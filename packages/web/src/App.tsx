@@ -5,6 +5,7 @@ import { EventReview } from './components/EventReview';
 import { ZoneEditor } from './components/ZoneEditor';
 import { AddCamera } from './components/AddCamera';
 import { UpdateCheck } from './components/UpdateCheck';
+import { ConfiguredCameras } from './components/ConfiguredCameras';
 
 type Tab = 'live' | 'events' | 'zones' | 'system';
 
@@ -135,6 +136,7 @@ export function App(): JSX.Element {
           <div className="stack">
             <UpdateCheck current={status?.version} />
             <AddCamera onAdded={reloadStatus} />
+            <ConfiguredCameras cameras={cameras} onChanged={reloadStatus} />
             <section className="panel">
               <div className="panel-head">
                 <h2>Server</h2>
