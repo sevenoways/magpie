@@ -165,6 +165,29 @@ test('a discovery answer yields an address and a readable name', () => {
   assert.equal(device.hardware, 'DS-2CD2042');
 });
 
+test('things that are not cameras are left out of the results', () => {
+  // A real answer from a NAS during testing: WS-Discovery is not ONVIF's
+  // alone, and plenty of stacks answer a probe for a type they are not.
+  const nas = `<d:ProbeMatches xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">
+    <d:ProbeMatch>
+      <d:Types>wsdp:Device</d:Types>
+      <d:Scopes>http://schemas.microsoft.com/windows/2006/08/wdp/print</d:Scopes>
+      <d:XAddrs>http://SevenowaysNAS:5357/5545d299-a657-436c-a96d-54f69100d66e</d:XAddrs>
+    </d:ProbeMatch>
+   </d:ProbeMatches>`;
+  assert.deepEqual(parseProbeMatch(nas), []);
+
+  // A camera identified by its Types, with no onvif:// scope at all.
+  const byType = `<d:ProbeMatches xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">
+    <d:ProbeMatch>
+      <d:Types>dn:NetworkVideoTransmitter tds:Device</d:Types>
+      <d:Scopes></d:Scopes>
+      <d:XAddrs>http://192.168.1.51/onvif/device_service</d:XAddrs>
+    </d:ProbeMatch>
+   </d:ProbeMatches>`;
+  assert.equal(parseProbeMatch(byType).length, 1);
+});
+
 test('credentials go in and come back out of a URL', () => {
   const plain = 'rtsp://192.168.1.50:554/Streaming/Channels/101';
   const withAuth = withCredentials(plain, { username: 'ad min', password: 'p@ss/word' });

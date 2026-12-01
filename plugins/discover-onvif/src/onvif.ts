@@ -14,6 +14,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
+import { networkInterfaces } from 'node:os';
 
 export interface OnvifCredentials {
   username?: string;
@@ -191,6 +192,18 @@ export function parseProbeMatch(xml: string): DiscoveredDevice[] {
       continue;
     }
     const scopes = tagText(block, 'Scopes') ?? '';
+
+    // Only ONVIF devices, and specifically video ones.
+    //
+    // WS-Discovery is not ONVIF's alone: Windows uses it for printers and file
+    // shares, and plenty of those stacks answer any probe regardless of the
+    // type asked for — a NAS answered this one during testing. Listing them as
+    // cameras would be worse than finding nothing, because every one is a dead
+    // end the user has to try before believing it.
+    const types = tagText(block, 'Types') ?? '';
+    const isVideo = /NetworkVideoTransmitter/i.test(types) || /onvif:\/\//i.test(scopes);
+    if (!isVideo) continue;
+
     const device: DiscoveredDevice = { xaddr, host, port };
     const name = /onvif:\/\/www\.onvif\.org\/name\/([^\s]+)/.exec(scopes)?.[1];
     const hardware = /onvif:\/\/www\.onvif\.org\/hardware\/([^\s]+)/.exec(scopes)?.[1];
@@ -376,38 +389,66 @@ export async function discover(timeoutMs = 4_000): Promise<DiscoveredDevice[]> {
     '<e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body>' +
     '</e:Envelope>';
 
-  return new Promise((resolve) => {
-    const socket = createSocket({ type: 'udp4', reuseAddr: true });
-    const found = new Map<string, DiscoveredDevice>();
+  // One socket per interface, bound to that interface's own address.
+  //
+  // A socket bound to 0.0.0.0 sends multicast out whichever interface the
+  // routing table prefers, and that is routinely the wrong one: a machine with
+  // a VPN, a Docker bridge or a hypervisor's virtual adapter will send the
+  // probe somewhere no camera can hear it and report, quite confidently, that
+  // the network has no cameras on it.
+  const addresses = Object.values(networkInterfaces())
+    .flatMap((list) => list ?? [])
+    .filter((iface) => iface.family === 'IPv4' && !iface.internal)
+    .map((iface) => iface.address);
+  // Still try the default route even when no interface looks usable.
+  if (!addresses.length) addresses.push('0.0.0.0');
 
-    const finish = (): void => {
-      try {
-        socket.close();
-      } catch {
-        // Already closed.
-      }
-      resolve([...found.values()]);
-    };
+  const found = new Map<string, DiscoveredDevice>();
 
-    socket.on('error', finish);
-    socket.on('message', (msg) => {
-      for (const device of parseProbeMatch(msg.toString('utf8'))) {
-        // Keyed by address: a device answering on two interfaces is one device.
-        if (!found.has(device.xaddr)) found.set(device.xaddr, device);
-      }
-    });
+  await Promise.all(
+    addresses.map(
+      (address) =>
+        new Promise<void>((resolve) => {
+          const socket = createSocket({ type: 'udp4', reuseAddr: true });
+          let done = false;
+          const finish = (): void => {
+            if (done) return;
+            done = true;
+            try {
+              socket.close();
+            } catch {
+              // Already closed.
+            }
+            resolve();
+          };
 
-    socket.bind(() => {
-      try {
-        socket.setBroadcast(true);
-        socket.setMulticastTTL(2);
-      } catch {
-        // Not fatal on every platform.
-      }
-      socket.send(Buffer.from(probe, 'utf8'), 3702, '239.255.255.250', (err) => {
-        if (err) finish();
-      });
-      setTimeout(finish, timeoutMs);
-    });
-  });
+          // An interface that cannot send multicast is ordinary, not an error
+          // worth failing the whole scan over.
+          socket.on('error', finish);
+          socket.on('message', (msg) => {
+            for (const device of parseProbeMatch(msg.toString('utf8'))) {
+              // Keyed by address: a device answering on two interfaces, or on
+              // two of our interfaces, is still one device.
+              if (!found.has(device.xaddr)) found.set(device.xaddr, device);
+            }
+          });
+
+          socket.bind(0, address === '0.0.0.0' ? undefined : address, () => {
+            try {
+              socket.setBroadcast(true);
+              socket.setMulticastTTL(2);
+              if (address !== '0.0.0.0') socket.setMulticastInterface(address);
+            } catch {
+              // Not fatal on every platform.
+            }
+            socket.send(Buffer.from(probe, 'utf8'), 3702, '239.255.255.250', (err) => {
+              if (err) finish();
+            });
+            setTimeout(finish, timeoutMs);
+          });
+        }),
+    ),
+  );
+
+  return [...found.values()];
 }

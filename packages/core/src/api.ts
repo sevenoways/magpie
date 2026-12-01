@@ -192,7 +192,7 @@ export class ApiServer {
     const { cameras, store, plugins } = this.opts;
     sendJson(res, 200, {
       ok: true,
-      version: '0.2.0',
+      version: '0.2.1',
       uptimeSeconds: Math.round(process.uptime()),
       // The path, so the UI can tell you where to add a camera instead of
       // guessing. Under Home Assistant it is nowhere near the repository
