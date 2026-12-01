@@ -42,10 +42,14 @@ COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
 COPY plugins/homekit/package.json ./plugins/homekit/
 COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
 
-# --omit=optional: the only optional dependency is onnxruntime-node, whose
-# binary belongs to the target rather than to this machine. Nothing here needs
-# it — tsc and vite do not load the detector.
-RUN npm ci --no-audit --no-fund --omit=optional
+# Everything, including optional dependencies for *this* machine.
+#
+# Skipping optional ones looked right — onnxruntime-node's binary belongs to
+# the target, not here — but they are also how Rollup ships its platform
+# binary, so vite could not build at all: "Cannot find module
+# @rollup/rollup-linux-x64-gnu". Nothing from this stage's node_modules reaches
+# the image, so installing the builder's own binaries costs only time.
+RUN npm ci --no-audit --no-fund
 
 COPY packages ./packages
 COPY plugins ./plugins
