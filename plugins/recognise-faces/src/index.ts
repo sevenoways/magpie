@@ -75,6 +75,11 @@ const CROP_WIDTH = 640;
  *  recorded. */
 const WAIT_FOR_FOOTAGE_MS = 3 * 60_000;
 
+/** Smallest a face may be, as a fraction of the width of a crop that holds one
+ *  person. A real head is around a quarter of it; this is well below that, and
+ *  still far above the few per cent that noise produces. */
+const MIN_FACE_FRACTION = 0.12;
+
 /** The parts of an event that matter to a face: who to look at, when, and
  *  where in the frame. */
 type FaceEvent = Pick<DetectionEvent, 'id' | 'cameraId' | 'startedAt' | 'box'> & {
@@ -229,7 +234,11 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       );
       return;
     }
-    await this.consider(event, image);
+    // A head is a sizeable part of a picture of one person: roughly a quarter
+    // of the widened crop's width. Anything much smaller than that is not a
+    // face the detector found, it is a pattern it liked in the blur, and a
+    // hedge in the list of people to name is worse than an empty list.
+    await this.consider(event, image, MIN_FACE_FRACTION);
   }
 
   /**
@@ -241,7 +250,11 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * keeps the same person arriving twice from the snapshot and the recording
    * from becoming two entries to name.
    */
-  private async consider(event: FaceEvent, image: RgbImage): Promise<void> {
+  private async consider(
+    event: FaceEvent,
+    image: RgbImage,
+    minFaceFraction = 0,
+  ): Promise<void> {
     if (!this.recogniser?.ready || !this.ort || !this.host) return;
 
     let faces;
@@ -251,6 +264,19 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       this.host.log.debug(`face recognition failed on ${event.id}: ${(err as Error).message}`);
       return;
     }
+
+    if (minFaceFraction > 0) {
+      const floor = image.width * minFaceFraction;
+      const kept = faces.filter((face) => face.width >= floor);
+      if (kept.length !== faces.length) {
+        this.host.log.debug(
+          `ignored ${faces.length - kept.length} face-shaped patch(es) under ` +
+            `${Math.round(floor)}px wide on ${event.id}`,
+        );
+      }
+      faces = kept;
+    }
+
     if (!faces.length) return;
 
     const threshold = this.settings.threshold ?? DEFAULT_THRESHOLD;

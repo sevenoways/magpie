@@ -140,7 +140,18 @@ export function cropPerson(opts: {
   const crop = [
     `crop=iw*${box.width.toFixed(4)}:ih*${box.height.toFixed(4)}` +
       `:iw*${box.x.toFixed(4)}:ih*${box.y.toFixed(4)}`,
-    `scale=${opts.width}:-2`,
+    // Enlarged at most twofold, never to order.
+    //
+    // A small face can be too small for the detector's smallest anchor while
+    // still holding enough detail to be worth enlarging, so a modest upscale
+    // genuinely helps. Scaling a 60-pixel-wide crop to 640 does not: it
+    // invents five pixels for every real one, and the detector finds faces in
+    // the smear — which is exactly how a patch of hedge arrived in the list
+    // of people to name.
+    `scale=min(${opts.width}\\,iw*2):-2`,
+    // Padded back out to a known width, because the height of a raw frame is
+    // worked out from its byte count and that needs the width to be certain.
+    `pad=${opts.width}:ih:(ow-iw)/2:0`,
   ].join(',');
 
   return new Promise((resolve, reject) => {
