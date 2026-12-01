@@ -1,10 +1,18 @@
 # Magpie as a Home Assistant add-on — and as a plain Docker container, which is
 # the same image built with a different base.
 #
-# Two stages. The first is the official Node image, because the Home Assistant
-# base images ship no Node at all and building TypeScript needs the whole
-# toolchain. The second is the add-on base image, which brings s6 and bashio,
-# and gets only the built output plus the one Node binary.
+# Three stages, split along one line: what has to match the target's
+# architecture, and what does not.
+#
+# Compiling TypeScript and bundling the web UI produces plain JavaScript,
+# identical whatever machine does it. Emulating a Raspberry Pi to produce it is
+# pure waste, and it was most of the arm64 build — four minutes against two for
+# amd64, on an identical repository. So that stage is pinned to the builder's
+# own architecture and runs at native speed.
+#
+# What does have to match is node_modules: onnxruntime-node ships a prebuilt
+# binary per platform, and an x86 one in an arm image is a detector that cannot
+# load. That stage stays on the target, where it only downloads and unpacks.
 #
 # The context is the repository root (or a packed copy of it that also holds
 # config.yaml — see scripts/pack-addon.mjs), so every path below is
@@ -14,7 +22,11 @@ ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:bookworm
 # is what lets Magpie run with no native modules of its own.
 ARG NODE_IMAGE=node:24-bookworm-slim
 
-FROM ${NODE_IMAGE} AS build
+# ---------------------------------------------------------------------------
+# Native: compile everything. BUILDPLATFORM is the machine running the build,
+# never the one the image is for.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 WORKDIR /build
 
 # Manifests first so a source-only change does not re-run the install.
@@ -29,7 +41,11 @@ COPY plugins/detect-onnx/package.json ./plugins/detect-onnx/
 COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
 COPY plugins/homekit/package.json ./plugins/homekit/
 COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
-RUN npm ci --no-audit --no-fund
+
+# --omit=optional: the only optional dependency is onnxruntime-node, whose
+# binary belongs to the target rather than to this machine. Nothing here needs
+# it — tsc and vite do not load the detector.
+RUN npm ci --no-audit --no-fund --omit=optional
 
 COPY packages ./packages
 COPY plugins ./plugins
@@ -38,14 +54,37 @@ COPY scripts ./scripts
 RUN npm run build && npm run web:build
 
 # Bake the detector weights into the image, verified against their pinned
-# SHA-256, so a first start needs no network and no manual step.
+# SHA-256, so a first start needs no network and no manual step. The file is
+# the same bytes on any architecture.
 RUN node scripts/fetch-model.mjs --yolov8n
 
-# Vite, TypeScript and the type packages are build-time only. onnxruntime-node
-# is an optionalDependency and survives this, which is the point: it is the one
-# genuinely large runtime dependency and the detector is useless without it.
-RUN npm prune --omit=dev
+# ---------------------------------------------------------------------------
+# Target: runtime dependencies only, because these carry native binaries.
+# Emulated, but it is download and unpack rather than compilation.
+# ---------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS deps
+WORKDIR /app
 
+COPY package.json package-lock.json ./
+COPY packages/sdk/package.json ./packages/sdk/
+COPY packages/core/package.json ./packages/core/
+COPY packages/pipeline/package.json ./packages/pipeline/
+COPY packages/web/package.json ./packages/web/
+COPY plugins/camera-rtsp/package.json ./plugins/camera-rtsp/
+COPY plugins/detect-demo/package.json ./plugins/detect-demo/
+COPY plugins/detect-onnx/package.json ./plugins/detect-onnx/
+COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
+COPY plugins/homekit/package.json ./plugins/homekit/
+COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
+
+# Production only, and with the optional detector binary for this platform.
+# The workspace symlinks this creates point at packages/ and plugins/, which
+# arrive in the final stage at the same path.
+RUN npm ci --no-audit --no-fund --omit=dev
+
+# ---------------------------------------------------------------------------
+# The image itself.
+# ---------------------------------------------------------------------------
 FROM ${BUILD_FROM}
 
 # ffmpeg is the whole recording and decoding pipeline; Magpie shells out to it
@@ -58,11 +97,17 @@ RUN \
     libstdc++6 \
   && rm -rf /var/lib/apt/lists/*
 
-# One binary, from the stage that already has the right one for this arch.
-COPY --from=build /usr/local/bin/node /usr/local/bin/node
+# Node and node_modules from the target-architecture stage; everything
+# compiled from the native one.
+COPY --from=deps /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /app
-COPY --from=build /build /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /build/package.json /build/package-lock.json ./
+COPY --from=build /build/packages ./packages
+COPY --from=build /build/plugins ./plugins
+COPY --from=build /build/scripts ./scripts
+COPY --from=build /build/models ./models
 
 # Magpie resolves its install root from packages/core/dist, so /app must keep
 # the repository's shape — plugins/ and models/ are found relative to it.
