@@ -258,6 +258,29 @@ The honest caveats, in full, are in [addon/DOCS.md](addon/DOCS.md): HomeKit
 pairing needs host networking and so is off, the optional direct port has no
 authentication of its own, and decoding is in software today.
 
+## Naming people
+
+Off by default, and deliberately so: recognising *who* rather than *that
+someone* builds a list including visitors who never agreed to be in it.
+
+```yaml
+plugins:
+  recognise-faces:
+    enabled: true
+```
+
+Event snapshots of people are checked for faces. Known faces are logged by
+name; unknown ones are kept as crops you can name from the dashboard, and
+naming one teaches it that person. Everything stays on the machine — a face
+becomes 128 numbers in the plugin's own folder, and any person can be deleted.
+
+Two small models do the work, both from OpenCV's zoo under permissive
+licences: YuNet finds faces (232 kB), SFace turns one into numbers (38 MB).
+Measured on the test images: the same face under different light and scale
+scores 0.96, two different people score 0.24, and the threshold sits at 0.45 —
+well above the model's own benchmark figure, because naming a stranger wrongly
+is worse than naming nobody.
+
 ## HomeKit
 
 ```yaml

@@ -40,6 +40,27 @@ const KNOWN = {
     licence: 'AGPL-3.0 (inherited from Ultralytics YOLOv8)',
     note: '80 COCO classes, 640x640 input, ~11ms per frame on a mid-range GPU.',
   },
+  // Face recognition needs two models: one to find faces, one to turn a face
+  // into numbers that can be compared. Both are small, both run on a CPU, and
+  // both come from OpenCV's model zoo under permissive licences — which
+  // matters here more than usual, because the alternative is shipping
+  // something AGPL into a camera system people run at home.
+  yunet: {
+    file: 'face_detection_yunet.onnx',
+    url: 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx',
+    sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4',
+    bytes: 232_589,
+    licence: 'MIT (OpenCV Zoo)',
+    note: 'Finds faces and five landmarks each. 232 kB, fast enough on a Pi.',
+  },
+  sface: {
+    file: 'face_recognition_sface.onnx',
+    url: 'https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx',
+    sha256: '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79',
+    bytes: 38_696_353,
+    licence: 'Apache-2.0 (OpenCV Zoo)',
+    note: 'Turns a 112x112 face into 128 numbers. Two faces are the same person when those numbers point the same way.',
+  },
 };
 
 const HELP = `

@@ -74,9 +74,10 @@ camera covers both a near doorway and a distant street.
   plugin implements it.
 - **Authentication and TLS.** Required before Magpie is exposed beyond a trusted
   LAN. Currently the honest answer is "put it behind a reverse proxy".
-- **Face and licence-plate recognition.** Both carry real privacy and, in some
-  jurisdictions, legal implications. Worth building deliberately, with the
-  implications documented, rather than because the models are available.
+- **Licence-plate recognition.** Carries the same privacy and, in some
+  jurisdictions, legal implications as faces did. Worth building deliberately,
+  with the implications documented, rather than because the models exist.
+  (Face recognition is now built, opt-in and local — see the README.)
 - **Multi-node.** One machine recording, another doing inference.
 
 ## Explicitly not planned

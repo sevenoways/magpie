@@ -1,0 +1,360 @@
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { MagpiePlugin, PluginHost } from '@magpie/sdk';
+import { FaceRecogniser, type RgbImage } from './recogniser.js';
+import { DEFAULT_THRESHOLD, bestMatch, isUsefulExample, type Person } from './people.js';
+
+/**
+ * Putting names to faces, on your own machine.
+ *
+ * Off unless switched on, and that is not a formality. Object detection
+ * records that a person was in the driveway; this builds a list of who, which
+ * is a different kind of thing to keep — it includes visitors, neighbours and
+ * passers-by who never agreed to be in it, and in some places it carries legal
+ * weight as well as the obvious moral one. So it is opt-in, everything stays
+ * on this machine, and every face it holds can be deleted from the dashboard.
+ *
+ * It runs on event snapshots rather than on every frame: a face appears once
+ * per event, and running two models five times a second on a Raspberry Pi to
+ * learn the same thing repeatedly would cost more than the rest of the system
+ * put together.
+ */
+
+interface FaceSettings {
+  enabled?: boolean;
+  /** How alike two faces must be to count as the same person. */
+  threshold?: number;
+  /** Lowest detection confidence to consider a face at all. */
+  minScore?: number;
+}
+
+interface UnknownFace {
+  id: string;
+  eventId: string;
+  cameraId: string;
+  at: number;
+  embedding: number[];
+  /** Where the crop was written, for the dashboard to show. */
+  image: string;
+}
+
+interface Store {
+  people: Person[];
+  unknown: UnknownFace[];
+}
+
+const MAX_UNKNOWN = 40;
+
+class FaceRecognitionPlugin implements MagpiePlugin {
+  readonly id = 'recognise-faces';
+  readonly name = 'Face Recognition';
+
+  private recogniser?: FaceRecogniser;
+  private ort?: Parameters<FaceRecogniser['load']>[0];
+  private store: Store = { people: [], unknown: [] };
+  private storePath = '';
+  private storageDir = '';
+  private settings: FaceSettings = {};
+  private host?: PluginHost;
+  private unsubscribe?: () => void;
+
+  async onLoad(host: PluginHost): Promise<void> {
+    this.host = host;
+    this.settings = host.settings as FaceSettings;
+    this.storageDir = host.storageDir;
+    this.storePath = path.join(host.storageDir, 'people.json');
+
+    this.registerRoutes(host);
+
+    if (this.settings.enabled !== true) {
+      host.log.info(
+        'face recognition is off. It builds a list of who your cameras see, including ' +
+          'visitors who did not ask to be in it, so it is opt-in: set ' +
+          'plugins["recognise-faces"].enabled to turn it on.',
+      );
+      return;
+    }
+
+    await this.loadStore();
+
+    try {
+      this.ort = (await import('onnxruntime-node')) as unknown as Parameters<
+        FaceRecogniser['load']
+      >[0];
+    } catch {
+      host.log.error('onnxruntime-node is not installed; face recognition cannot run');
+      return;
+    }
+
+    const modelsDir = path.join(host.rootDir, 'models');
+    this.recogniser = new FaceRecogniser({ modelsDir, minScore: this.settings.minScore ?? 0.6 });
+    try {
+      await this.recogniser.load(this.ort);
+    } catch (err) {
+      host.log.error(
+        `face models could not be loaded (${(err as Error).message}). ` +
+          'Run "npm run model:fetch -- --yunet" and "--sface".',
+      );
+      this.recogniser = undefined;
+      return;
+    }
+
+    host.log.info(
+      `face recognition ready: ${this.store.people.length} person(s) known, ` +
+        `${this.store.unknown.length} face(s) waiting to be named`,
+    );
+
+    // Snapshots, not frames: one look per event is enough to learn who it was.
+    this.unsubscribe = host.on('event.new', (event) => {
+      void this.examine(event as { id: string; cameraId: string; label: string });
+    });
+  }
+
+  async onUnload(): Promise<void> {
+    this.unsubscribe?.();
+    await this.save();
+  }
+
+  /** Look at one event's snapshot, if it was a person. */
+  private async examine(event: { id: string; cameraId: string; label: string }): Promise<void> {
+    if (!this.recogniser?.ready || !this.ort || !this.host) return;
+    // Only people have faces worth looking for, and only a person event will
+    // ever have one in frame.
+    if (event.label !== 'person') return;
+
+    const snapshot = path.join(
+      this.host.config.dataDir,
+      'snapshots',
+      event.cameraId,
+      `${event.id}.jpg`,
+    );
+
+    // The core writes the snapshot as the event opens, so give it a moment
+    // rather than racing it for the file.
+    await delay(1500);
+
+    let image: RgbImage;
+    try {
+      image = await decodeJpeg(this.host.config.ffmpegPath, snapshot);
+    } catch {
+      return;
+    }
+
+    let faces;
+    try {
+      faces = await this.recogniser.recognise(image, this.ort);
+    } catch (err) {
+      this.host.log.debug(`face recognition failed on ${event.id}: ${(err as Error).message}`);
+      return;
+    }
+    if (!faces.length) return;
+
+    const threshold = this.settings.threshold ?? DEFAULT_THRESHOLD;
+    for (const face of faces) {
+      const match = bestMatch(face.embedding, this.store.people, threshold);
+
+      if (match) {
+        this.host.log.info(
+          `${match.person.name} on ${event.cameraId} (${(match.similarity * 100).toFixed(0)}%)`,
+        );
+        // A confident sighting in different conditions is worth remembering.
+        if (isUsefulExample(face.embedding, match.person)) {
+          match.person.embeddings.push(face.embedding);
+          await this.save();
+        }
+        continue;
+      }
+
+      await this.remember(event, face.embedding, image, face);
+    }
+  }
+
+  /** Keep an unrecognised face so it can be named later. */
+  private async remember(
+    event: { id: string; cameraId: string },
+    embedding: number[],
+    image: RgbImage,
+    face: { x: number; y: number; width: number; height: number },
+  ): Promise<void> {
+    if (!this.host) return;
+    const id = randomUUID();
+    const facesDir = path.join(this.storageDir, 'faces');
+    await mkdir(facesDir, { recursive: true });
+    const file = path.join(facesDir, `${id}.jpg`);
+
+    try {
+      await writeCrop(this.host.config.ffmpegPath, image, face, file);
+    } catch {
+      return;
+    }
+
+    this.store.unknown.unshift({
+      id,
+      eventId: event.id,
+      cameraId: event.cameraId,
+      at: Date.now(),
+      embedding,
+      image: file,
+    });
+    // A bounded queue, because a busy street would otherwise fill the disk
+    // with the faces of strangers nobody will ever name.
+    this.store.unknown = this.store.unknown.slice(0, MAX_UNKNOWN);
+    await this.save();
+  }
+
+  private registerRoutes(host: PluginHost): void {
+    host.route('GET', '/people', async () => ({
+      body: {
+        enabled: this.settings.enabled === true,
+        ready: Boolean(this.recogniser?.ready),
+        people: this.store.people.map((person) => ({
+          id: person.id,
+          name: person.name,
+          examples: person.embeddings.length,
+          createdAt: person.createdAt,
+        })),
+        unknown: this.store.unknown.map((face) => ({
+          id: face.id,
+          cameraId: face.cameraId,
+          eventId: face.eventId,
+          at: face.at,
+        })),
+      },
+    }));
+
+    // Name one of the waiting faces, creating the person if they are new.
+    host.route('POST', '/name', async (req) => {
+      const body = (req.body ?? {}) as { faceId?: string; name?: string; personId?: string };
+      if (!body.faceId || !(body.name || body.personId)) {
+        return { status: 400, body: { error: 'faceId and either name or personId are required' } };
+      }
+
+      const index = this.store.unknown.findIndex((f) => f.id === body.faceId);
+      if (index === -1) return { status: 404, body: { error: 'no such face' } };
+      const [face] = this.store.unknown.splice(index, 1);
+
+      let person = body.personId
+        ? this.store.people.find((p) => p.id === body.personId)
+        : this.store.people.find((p) => p.name.toLowerCase() === body.name?.toLowerCase());
+
+      if (!person) {
+        person = {
+          id: randomUUID(),
+          name: (body.name ?? 'Unnamed').trim(),
+          embeddings: [],
+          createdAt: Date.now(),
+        };
+        this.store.people.push(person);
+      }
+      person.embeddings.push(face!.embedding);
+      await this.save();
+
+      host.log.info(`face named: ${person.name} (${person.embeddings.length} example(s))`);
+      return { body: { ok: true, person: { id: person.id, name: person.name } } };
+    });
+
+    // Forget a person entirely, or one waiting face.
+    host.route('POST', '/forget', async (req) => {
+      const body = (req.body ?? {}) as { personId?: string; faceId?: string };
+      const before = this.store.people.length + this.store.unknown.length;
+
+      if (body.personId) {
+        this.store.people = this.store.people.filter((p) => p.id !== body.personId);
+      }
+      if (body.faceId) {
+        this.store.unknown = this.store.unknown.filter((f) => f.id !== body.faceId);
+      }
+
+      const removed = before - (this.store.people.length + this.store.unknown.length);
+      if (removed) await this.save();
+      return { body: { ok: true, removed } };
+    });
+  }
+
+  private async loadStore(): Promise<void> {
+    try {
+      this.store = JSON.parse(await readFile(this.storePath, 'utf8')) as Store;
+      this.store.people ??= [];
+      this.store.unknown ??= [];
+    } catch {
+      this.store = { people: [], unknown: [] };
+    }
+  }
+
+  private async save(): Promise<void> {
+    await mkdir(this.storageDir, { recursive: true });
+    await writeFile(this.storePath, JSON.stringify(this.store, null, 2), 'utf8');
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Decode a JPEG to raw RGB using the ffmpeg that is already a dependency. */
+function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-i', file,
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ]);
+    const chunks: Buffer[] = [];
+    const errors: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => chunks.push(c));
+    child.stderr.on('data', (c: Buffer) => errors.push(c));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(Buffer.concat(errors).toString('utf8').trim() || `ffmpeg exited ${code}`));
+        return;
+      }
+      const data = Buffer.concat(chunks);
+      // The snapshot's size is not recorded anywhere, so it is recovered from
+      // the pixel count — snapshots are always the detection frame's shape.
+      const width = 640;
+      const height = data.length / (width * 3);
+      if (!Number.isInteger(height)) {
+        reject(new Error('snapshot is not the expected size'));
+        return;
+      }
+      resolve({ data, width, height });
+    });
+  });
+}
+
+/** Write a face crop as a JPEG, for the dashboard to show while naming it. */
+function writeCrop(
+  ffmpegPath: string,
+  image: RgbImage,
+  face: { x: number; y: number; width: number; height: number },
+  file: string,
+): Promise<void> {
+  const margin = 0.3;
+  const side = Math.round(Math.max(face.width, face.height) * (1 + margin));
+  const left = Math.max(0, Math.round(face.x + face.width / 2 - side / 2));
+  const top = Math.max(0, Math.round(face.y + face.height / 2 - side / 2));
+  const width = Math.min(side, image.width - left);
+  const height = Math.min(side, image.height - top);
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+      '-f', 'rawvideo', '-pix_fmt', 'rgb24',
+      '-s', `${image.width}x${image.height}`,
+      '-i', 'pipe:0',
+      '-vf', `crop=${width}:${height}:${left}:${top},scale=160:160`,
+      '-frames:v', '1', file,
+    ]);
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`))));
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(Buffer.from(image.data));
+  });
+}
+
+export default function create(): MagpiePlugin {
+  return new FaceRecognitionPlugin();
+}

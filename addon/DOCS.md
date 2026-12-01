@@ -156,6 +156,49 @@ Supervisor is holding an older copy of the repository. **Settings → System →
 Updates** and its refresh button force it to look again — that works when
 "Check for updates" in the app store does not.
 
+## Naming people
+
+Magpie can put names to the faces its cameras see. It is **off by default**,
+and that is not a formality.
+
+Object detection records that *a person* was in the driveway. Face recognition
+records *who*, and the list it builds includes visitors, neighbours and
+passers-by who never agreed to be in it. In some places that carries legal
+weight as well as the obvious moral one. So you switch it on deliberately, in
+`config.yaml`:
+
+```yaml
+plugins:
+  recognise-faces:
+    enabled: true
+```
+
+Everything stays on this machine. Faces become 128 numbers stored in the
+add-on's own folder, nothing is uploaded anywhere, and any person or any
+waiting face can be deleted permanently.
+
+How it works: when an event is recorded for a person, the snapshot is checked
+for faces. A face it recognises is logged with a name. One it does not is kept
+as a small crop you can name later — at which point that face becomes the
+first example of that person. Later sightings in different light or at
+different angles are added as further examples, up to a dozen, because one
+photograph is one angle on one day.
+
+It runs on event snapshots, not on every frame: two models five times a second
+on a Raspberry Pi would cost more than the rest of the system together.
+
+Settings worth knowing:
+
+| Setting | What it does |
+| --- | --- |
+| `enabled` | Off unless `true`. |
+| `threshold` | How alike two faces must be to count as the same person. Default 0.45. Lower names more people and names some of them wrongly. |
+| `minScore` | How sure the detector must be that something is a face at all. Default 0.6. |
+
+The threshold deliberately sits above the model's own benchmark figure of
+0.363, because greeting a stranger by a household member's name is worse than
+saying nothing.
+
 ## What does not work yet
 
 **HomeKit pairing.** The HomeKit plugin announces itself over mDNS, which does

@@ -41,6 +41,7 @@ COPY plugins/detect-onnx/package.json ./plugins/detect-onnx/
 COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
 COPY plugins/homekit/package.json ./plugins/homekit/
 COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
+COPY plugins/recognise-faces/package.json ./plugins/recognise-faces/
 
 # Everything, including optional dependencies for *this* machine.
 #
@@ -62,6 +63,12 @@ RUN npm run build && npm run web:build
 # the same bytes on any architecture.
 RUN node scripts/fetch-model.mjs --yolov8n
 
+# The face models too, so turning recognition on is a setting rather than a
+# download. They add about 39 MB to an image of roughly 350, and they sit
+# unused unless the plugin is switched on — which it is not by default.
+RUN node scripts/fetch-model.mjs --yunet \
+  && node scripts/fetch-model.mjs --sface
+
 # ---------------------------------------------------------------------------
 # Target: runtime dependencies only, because these carry native binaries.
 # Emulated, but it is download and unpack rather than compilation.
@@ -80,6 +87,7 @@ COPY plugins/detect-onnx/package.json ./plugins/detect-onnx/
 COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
 COPY plugins/homekit/package.json ./plugins/homekit/
 COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
+COPY plugins/recognise-faces/package.json ./plugins/recognise-faces/
 
 # Production only, and with the optional detector binary for this platform.
 # The workspace symlinks this creates point at packages/ and plugins/, which

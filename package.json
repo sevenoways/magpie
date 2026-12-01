@@ -1,6 +1,6 @@
 {
   "name": "magpie",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "Local-first NVR and camera integration platform: motion-gated AI detection with a plugin core.",
   "license": "MIT",
@@ -20,7 +20,7 @@
     "web:dev": "npm -w @magpie/web run dev",
     "web:build": "npm -w @magpie/web run build",
     "typecheck": "tsc --build tsconfig.build.json --dry",
-    "test": "npm run build && node --test tests/pipeline.test.mjs tests/web.test.mjs tests/onvif.test.mjs tests/update.test.mjs tests/cleanup.test.mjs",
+    "test": "npm run build && node --test tests/pipeline.test.mjs tests/web.test.mjs tests/onvif.test.mjs tests/update.test.mjs tests/cleanup.test.mjs tests/faces.test.mjs",
     "serve": "node --enable-source-maps packages/core/dist/main.js",
     "model:fetch": "node scripts/fetch-model.mjs",
     "detector:install": "npm install -w @magpie/plugin-detect-onnx --save-optional onnxruntime-node@^1.20.1",
