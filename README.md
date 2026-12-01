@@ -22,25 +22,35 @@ GitHub what the latest published version is. There is no timer behind it, and
 
 ## Status
 
-Honest summary of what is proven and what is not:
+Version 1.0, which here means it runs a household's cameras rather than that
+everything in it is proven. Honest summary:
 
-- **Verified working**: camera ingest, motion detection with masks and zones,
-  object tracking, event creation, snapshots, continuous segmented recording,
-  clip extraction with pre/post capture, the HTTP/WebSocket API, MJPEG live
-  view, the web UI, and graceful degradation when the model or broker is
-  absent. 63 unit tests pass, and the full pipeline was run end to end against
-  a test camera: 76 events across person, car and bus, every one with a
-  snapshot, and every event that had ended had a playable clip — 72 of 72,
-  none empty, truncated or under a second.
-- **Implemented, not verified against real hardware**: the RTSP vendor presets
-  (written from the documented URL schemes, but not tested against a physical
-  camera of each brand), the Home Assistant MQTT bridge (no broker was
-  available here), and HomeKit — where motion and snapshots are
-  straightforward but live SRTP streaming has not been through a real Home
-  app. Treat first pairing as a test.
-- **Not built**: audio, two-way talk, ONVIF discovery, PTZ, face or
-  licence-plate recognition, low-latency WebRTC/HLS live view (MJPEG is used
-  instead), and authentication. See [docs/roadmap.md](docs/roadmap.md).
+- **Verified on real hardware.** A Reolink RLN8-410 recorder: ONVIF discovery
+  found it from one address and turned four profiles into two cameras, each
+  recording its 5120×1920 main stream while detection runs on the 1920×720
+  substream. Motion gating, YOLOv8 detection, event tracking, snapshots,
+  continuous recording, clip extraction and playback all work against it, on a
+  Raspberry Pi 5, with footage on a NAS and the database on local disk. The
+  Home Assistant add-on is installed and running there, live view included.
+- **Verified, but not against a camera.** Face recognition: both models run,
+  faces are found in photographs at the right place, the same face under
+  different light and scale scores 0.96 while two different people score 0.24,
+  and naming, matching and forgetting work against a running server. What has
+  not happened yet is a real person walking past a camera and arriving in the
+  People tab — the parts are tested, the join is not.
+- **Implemented, not verified.** The Home Assistant MQTT bridge (no broker was
+  available), HomeKit (unpaired, and it needs host networking to announce
+  itself at all), the RTSP vendor presets for brands other than Reolink, and
+  the network-wide ONVIF scan, which cannot work inside the add-on because
+  multicast does not cross a container bridge.
+- **Not built.** Audio, two-way talk, PTZ, licence-plate recognition,
+  low-latency WebRTC or HLS live view, hardware-accelerated decoding, and
+  authentication of its own. See [docs/roadmap.md](docs/roadmap.md).
+
+106 unit tests pass, over the parts where being wrong is invisible: clip
+boundaries and mp4 integrity, ONVIF parsing and channel grouping, the MJPEG
+splitter, face decoding and matching, path safety for the cleanup that deletes
+footage, and version comparison.
 
 ### Security posture
 
