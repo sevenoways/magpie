@@ -11,6 +11,33 @@ import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
 import { addCamera, saveZones } from './config.js';
 
+/** The running version, reported by /api/status and compared against the
+ *  published one. Kept beside the server that serves it so there is one
+ *  literal to bump rather than several that can disagree. */
+const VERSION = '0.3.0';
+
+/** Pull the version out of an add-on manifest. A three-line parse rather than
+ *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
+ *  is fixed, and a malformed one should read as "cannot tell" rather than
+ *  throw. */
+export function parseManifestVersion(manifest: string): string | undefined {
+  const match = /^version:\s*["']?([0-9]+(?:\.[0-9]+)*)["']?\s*$/m.exec(manifest);
+  return match?.[1];
+}
+
+/** Compare two dotted versions. Positive when a is newer. */
+export function compareVersions(a: string, b: string): number {
+  const left = a.split('.').map(Number);
+  const right = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const x = left[i] ?? 0;
+    const y = right[i] ?? 0;
+    if (Number.isNaN(x) || Number.isNaN(y)) return 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
 /** Events pushed to connected browsers. Deliberately a whitelist: raw
  *  per-frame detections would flood a socket for no benefit. */
 const PUSHED_EVENTS: MagpieEventName[] = [
@@ -154,6 +181,7 @@ export class ApiServer {
     if (route === '/api/cameras' && req.method === 'POST') return this.postCamera(req, res);
     if (route === '/api/cameras') return sendJson(res, 200, this.opts.cameras.describeCameras());
     if (route === '/api/config') return this.getConfig(res);
+    if (route === '/api/update/check') return this.checkForUpdate(res);
     if (route === '/api/events') return this.getEvents(url, res);
 
     let match: RegExpExecArray | null;
@@ -192,7 +220,7 @@ export class ApiServer {
     const { cameras, store, plugins } = this.opts;
     sendJson(res, 200, {
       ok: true,
-      version: '0.2.3',
+      version: VERSION,
       uptimeSeconds: Math.round(process.uptime()),
       // The path, so the UI can tell you where to add a camera instead of
       // guessing. Under Home Assistant it is nowhere near the repository
@@ -407,6 +435,52 @@ export class ApiServer {
    * which the response says plainly rather than leaving the dashboard looking
    * like nothing happened.
    */
+  /**
+   * Ask whether a newer version has been published.
+   *
+   * Only ever when asked. Magpie's whole claim is that it keeps to itself, and
+   * a background update check would quietly make that untrue — a request to a
+   * third party on a schedule, from a machine watching your house, is exactly
+   * the kind of thing people install this to avoid. So there is no timer: this
+   * runs when someone presses the button, and nothing but the request itself
+   * is sent.
+   */
+  private async checkForUpdate(res: http.ServerResponse): Promise<void> {
+    const settings = this.opts.config.updates;
+    if (!settings?.enabled) {
+      sendJson(res, 200, { enabled: false, current: VERSION });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(settings.manifestUrl, {
+        signal: controller.signal,
+        headers: { accept: 'text/plain' },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const text = await response.text();
+      const latest = parseManifestVersion(text);
+      if (!latest) throw new Error('no version in the published manifest');
+
+      sendJson(res, 200, {
+        enabled: true,
+        current: VERSION,
+        latest,
+        updateAvailable: compareVersions(latest, VERSION) > 0,
+        checkedAt: Date.now(),
+        source: settings.manifestUrl,
+      });
+    } catch (err) {
+      const message = (err as Error).name === 'AbortError' ? 'timed out' : (err as Error).message;
+      this.opts.log.debug(`update check failed: ${message}`);
+      sendJson(res, 200, { enabled: true, current: VERSION, error: message });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async postCamera(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     let body: { id?: string; name?: string; options?: Record<string, unknown>; secrets?: Record<string, unknown> };
     try {

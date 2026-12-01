@@ -4,6 +4,7 @@ import { CameraCard } from './components/CameraCard';
 import { EventReview } from './components/EventReview';
 import { ZoneEditor } from './components/ZoneEditor';
 import { AddCamera } from './components/AddCamera';
+import { UpdateCheck } from './components/UpdateCheck';
 
 type Tab = 'live' | 'events' | 'zones' | 'system';
 
@@ -132,6 +133,7 @@ export function App(): JSX.Element {
 
         {tab === 'system' && (
           <div className="stack">
+            <UpdateCheck current={status?.version} />
             <AddCamera onAdded={reloadStatus} />
             <section className="panel">
               <div className="panel-head">

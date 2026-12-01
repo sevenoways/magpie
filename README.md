@@ -15,7 +15,10 @@ something cheap says to, and keep the core ignorant of everything specific:
 | Review events, don't scrub hours of video | Hot-reloadable plugins written in one language |
 | Record by stream copy — never re-encode | One pairing covers every camera |
 
-Everything runs on your own machine. Nothing is sent anywhere.
+Everything runs on your own machine. Nothing is sent anywhere, with one
+exception you control: pressing **Check for updates** on the System tab asks
+GitHub what the latest published version is. There is no timer behind it, and
+`updates.enabled: false` removes it entirely.
 
 ## Status
 

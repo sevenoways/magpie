@@ -57,6 +57,14 @@ export interface CameraConfig {
   zones?: Zone[];
 }
 
+export interface UpdateConfig {
+  /** Checking contacts a server, so it is opt-out and never automatic. */
+  enabled: boolean;
+  /** Where the published version is read from. Points at this project's own
+   *  add-on manifest; change it if you host your own build. */
+  manifestUrl: string;
+}
+
 export interface MagpieConfig {
   /** HTTP + WebSocket API port. */
   port: number;
@@ -65,6 +73,8 @@ export interface MagpieConfig {
   /** Absolute path to ffmpeg, or just "ffmpeg" to use PATH. */
   ffmpegPath: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  /** Update checking. Nothing is contacted unless you press the button. */
+  updates: UpdateConfig;
   motion: MotionConfig;
   detect: DetectConfig;
   record: RecordConfig;
@@ -79,6 +89,10 @@ export const DEFAULT_CONFIG: MagpieConfig = {
   dataDir: './data',
   ffmpegPath: 'ffmpeg',
   logLevel: 'info',
+  updates: {
+    enabled: true,
+    manifestUrl: 'https://raw.githubusercontent.com/sevenoways/magpie/main/addon/config.yaml',
+  },
   motion: { threshold: 22, minMagnitude: 0.0035, fps: 5, masks: [] },
   detect: {
     enabled: true,

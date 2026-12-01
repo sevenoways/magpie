@@ -129,6 +129,23 @@ discovery, with no YAML in Home Assistant itself.
 It writes that file only once. After that it is yours, so if you move brokers,
 edit it.
 
+## Updates
+
+The **System** tab has a **Check for updates** button. It asks GitHub for the
+latest published version and compares it with the running one — once, when you
+press it. Magpie never checks on its own, and `updates.enabled: false` in
+`config.yaml` removes the button's ability to check at all.
+
+It only tells you. Installing is Home Assistant's job: **Settings → Apps →
+Magpie NVR → Update**. Doing it from inside Magpie would mean holding
+permission to update the thing supervising it, which is more authority than a
+camera recorder should have.
+
+If Magpie says a new version exists and Home Assistant offers no update, the
+Supervisor is holding an older copy of the repository. **Settings → System →
+Updates** and its refresh button force it to look again — that works when
+"Check for updates" in the app store does not.
+
 ## What does not work yet
 
 **HomeKit pairing.** The HomeKit plugin announces itself over mDNS, which does

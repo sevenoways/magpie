@@ -45,6 +45,16 @@ export interface DetectionEvent {
   hasSnapshot: boolean;
 }
 
+export interface UpdateCheck {
+  enabled: boolean;
+  current: string;
+  latest?: string;
+  updateAvailable?: boolean;
+  checkedAt?: number;
+  source?: string;
+  error?: string;
+}
+
 export interface OnvifProfile {
   token: string;
   name: string;
@@ -165,6 +175,9 @@ export const api = {
   },
   /** Ask one address what cameras it has. The reply carries no password,
    *  even though the request did. */
+  /** Only called when someone presses the button; never on a timer. */
+  checkForUpdate: () => getJson<UpdateCheck>('/api/update/check'),
+
   probeOnvif: async (body: {
     host: string;
     port?: number;
