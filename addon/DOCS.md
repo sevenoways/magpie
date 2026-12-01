@@ -164,14 +164,11 @@ and that is not a formality.
 Object detection records that *a person* was in the driveway. Face recognition
 records *who*, and the list it builds includes visitors, neighbours and
 passers-by who never agreed to be in it. In some places that carries legal
-weight as well as the obvious moral one. So you switch it on deliberately, in
-`config.yaml`:
+weight as well as the obvious moral one. So you switch it on deliberately:
+**Settings → Apps → Magpie NVR → Configuration → face_recognition**, then
+restart the app.
 
-```yaml
-plugins:
-  recognise-faces:
-    enabled: true
-```
+The **People** tab appears once it is on.
 
 Everything stays on this machine. Faces become 128 numbers stored in the
 add-on's own folder, nothing is uploaded anywhere, and any person or any

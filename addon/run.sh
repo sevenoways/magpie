@@ -59,6 +59,7 @@ export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
 export MAGPIE_DB_DIR=/data
 export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
+export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
 
 bashio::log.info "Starting Magpie (data in ${DATA_DIR}, config ${CONFIG_FILE})"
 cd /app

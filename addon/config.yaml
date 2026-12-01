@@ -65,8 +65,13 @@ options:
   # 4 GB an hour, so three days of it is not a small number.
   retain_days: 3
   retain_event_days: 30
+  # Off, and it stays off unless someone decides otherwise. Recognising which
+  # person rather than that a person builds a list including visitors and
+  # passers-by who never agreed to be in it.
+  face_recognition: false
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
   retain_days: int(1,365)
   retain_event_days: int(1,3650)
+  face_recognition: bool

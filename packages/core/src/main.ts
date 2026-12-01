@@ -56,6 +56,16 @@ async function main(): Promise<void> {
     else logger.warn(`ignoring MAGPIE_PORT=${process.env.MAGPIE_PORT}: not a port number`);
   }
 
+  // Face recognition, which has no business being set by editing a file the
+  // dashboard cannot open and the File editor cannot see. On a supervised
+  // install this is a switch in the add-on's own configuration, which is where
+  // someone would look for it.
+  const faces = process.env.MAGPIE_FACE_RECOGNITION;
+  if (faces === 'true' || faces === 'false') {
+    const existing = (config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>;
+    config.plugins['recognise-faces'] = { ...existing, enabled: faces === 'true' };
+  }
+
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.
