@@ -71,8 +71,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     if (this.settings.enabled !== true) {
       host.log.info(
         'face recognition is off. It builds a list of who your cameras see, including ' +
-          'visitors who did not ask to be in it, so it is opt-in: set ' +
-          'plugins["recognise-faces"].enabled to turn it on.',
+          'visitors who did not ask to be in it, so it is opt-in: turn on ' +
+          'face_recognition in the add-on configuration, or set ' +
+          'plugins["recognise-faces"].enabled in config.yaml.',
       );
       return;
     }

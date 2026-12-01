@@ -62,8 +62,20 @@ async function main(): Promise<void> {
   // someone would look for it.
   const faces = process.env.MAGPIE_FACE_RECOGNITION;
   if (faces === 'true' || faces === 'false') {
-    const existing = (config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>;
-    config.plugins['recognise-faces'] = { ...existing, enabled: faces === 'true' };
+    const existing = { ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>) };
+    if (faces === 'true') {
+      existing.enabled = true;
+    } else {
+      // Removed rather than set to false.
+      //
+      // `enabled: false` tells the plugin loader not to load the plugin at
+      // all, which also removes its HTTP routes — so turning the switch off
+      // left the People tab with nothing to ask, and it showed a network
+      // error instead of explaining that recognition is off. Absent means
+      // "loaded, and doing nothing", which is what off should look like.
+      delete existing.enabled;
+    }
+    config.plugins['recognise-faces'] = existing;
   }
 
   // Retention, for the same reason: on a supervised install this is the
