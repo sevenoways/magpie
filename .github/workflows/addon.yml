@@ -4,10 +4,13 @@ name: Build add-on images
 # way a Home Assistant add-on expects: magpie-amd64 and magpie-aarch64, so the
 # `image: ghcr.io/<owner>/magpie-{arch}` line in addon/config.yaml resolves.
 #
-# This is what makes the add-on installable by adding this repository as an
-# add-on repository: the Supervisor builds a git add-on with the add-on folder
-# as its Docker context, which does not contain the source, so it has to pull a
-# prebuilt image instead of building one.
+# The version a build publishes comes from package.json, and addon/config.yaml
+# is only advanced to it once both architectures are actually in the registry.
+# That ordering matters: the Supervisor re-reads this repository every few
+# minutes, and if it sees a version whose image does not exist yet it offers an
+# update that fails on a 404 manifest — which it reports to the user as "an
+# unknown error occurred". The version in addon/config.yaml therefore means
+# "published and installable", never "being built".
 
 on:
   push:
@@ -16,7 +19,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      owner: ${{ steps.read.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,13 +65,6 @@ jobs:
       - name: Pack the add-on
         run: npm run addon:pack
 
-      - name: Read the add-on version
-        id: addon
-        run: |
-          version=$(node -e "const YAML=require('yaml');const fs=require('fs');console.log(YAML.parse(fs.readFileSync('addon/config.yaml','utf8')).version)")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-
       # Only needed for the aarch64 build, and harmless for the other.
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -77,7 +87,39 @@ jobs:
             BUILD_FROM=${{ matrix.base }}
             NODE_IMAGE=node:24-bookworm-slim
           tags: |
-            ghcr.io/${{ steps.addon.outputs.owner }}/magpie-${{ matrix.arch }}:${{ steps.addon.outputs.version }}
-            ghcr.io/${{ steps.addon.outputs.owner }}/magpie-${{ matrix.arch }}:latest
+            ghcr.io/${{ needs.version.outputs.owner }}/magpie-${{ matrix.arch }}:${{ needs.version.outputs.version }}
+            ghcr.io/${{ needs.version.outputs.owner }}/magpie-${{ matrix.arch }}:latest
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+  # Only now does the add-on manifest learn about the version, because only now
+  # can it be installed. Every architecture has to have landed: a Pi owner
+  # should never be offered a version that exists for amd64 alone.
+  release:
+    needs: [version, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point the add-on at the published version
+        run: |
+          current=$(grep -E '^version:' addon/config.yaml | sed -E 's/^version:[[:space:]]*"?([^"]+)"?/\1/')
+          target="${{ needs.version.outputs.version }}"
+          if [ "$current" = "$target" ]; then
+            echo "addon/config.yaml already at $target"
+            exit 0
+          fi
+          sed -i -E "s/^version:.*/version: \"$target\"/" addon/config.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add addon/config.yaml
+          git commit -m "Release $target [skip ci]
+
+          Images for every architecture are in the registry, so the add-on
+          manifest can now offer this version."
+          git push

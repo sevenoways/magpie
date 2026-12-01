@@ -36,14 +36,16 @@ ports_description:
 # Home Assistant entities.
 services:
   - mqtt:want
-# The long form, with the mount point spelled out: the short "addon_config:rw"
-# lands on /config, which is historically also where the Home Assistant
-# configuration was mounted, and that ambiguity is not worth inheriting.
+# The long form, with the mount point spelled out: the short form lands on
+# /config, which is historically also where the Home Assistant configuration
+# was mounted, and that ambiguity is not worth inheriting. The type is
+# app_config since Home Assistant renamed add-ons to apps; addon_config still
+# works but the Supervisor logs a deprecation warning on every validation.
 map:
   # config.yaml and config.local.yaml live here. On the host this is
   # /addon_configs/local_magpie, reachable with the File editor or Samba
   # add-on, and it survives add-on updates.
-  - type: addon_config
+  - type: app_config
     read_only: false
     path: /addon_config
   # Footage. /media is the sensible default because Home Assistant's media

@@ -14,7 +14,7 @@ import { addCamera, saveZones } from './config.js';
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape

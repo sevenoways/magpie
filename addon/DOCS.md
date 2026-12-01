@@ -136,6 +136,9 @@ latest published version and compares it with the running one — once, when you
 press it. Magpie never checks on its own, and `updates.enabled: false` in
 `config.yaml` removes the button's ability to check at all.
 
+A version shown here is one whose images are already in the registry for every
+architecture, so an update offered is an update that can be installed.
+
 It only tells you. Installing is Home Assistant's job: **Settings → Apps →
 Magpie NVR → Update**. Doing it from inside Magpie would mean holding
 permission to update the thing supervising it, which is more authority than a
