@@ -58,6 +58,15 @@ map:
 options:
   data_dir: /media/magpie
   log_level: info
+  # Retention lives here rather than only in config.yaml because it is the
+  # setting that decides whether a disk fills up, and on a Home Assistant
+  # machine config.yaml is behind a share the File editor cannot reach.
+  # Measured on a Reolink recorder: two channels of 5120x1920 wrote about
+  # 4 GB an hour, so three days of it is not a small number.
+  retain_days: 3
+  retain_event_days: 30
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
+  retain_days: int(1,365)
+  retain_event_days: int(1,3650)

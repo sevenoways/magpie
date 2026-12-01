@@ -53,6 +53,8 @@ export MAGPIE_PORT=8099
 export MAGPIE_DATA_DIR="${DATA_DIR}"
 export MAGPIE_CONFIG="${CONFIG_FILE}"
 export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
+export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
+export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 
 bashio::log.info "Starting Magpie (data in ${DATA_DIR}, config ${CONFIG_FILE})"
 cd /app

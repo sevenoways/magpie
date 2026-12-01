@@ -115,6 +115,13 @@ cameras:
 | --- | --- |
 | `data_dir` | Where footage, clips, snapshots and the database go. Defaults to `/media/magpie`, which puts clips in Home Assistant's media browser. `/share/magpie` keeps them out of it. |
 | `log_level` | `debug` when a camera will not connect — it logs the exact ffmpeg invocation. |
+| `retain_days` | How long all footage is kept. The setting that decides whether your disk fills. |
+| `retain_event_days` | How long footage overlapping a detection is kept. Cheap, because it is a small fraction of the whole. |
+
+Two channels of a 5120×1920 recorder wrote about **4 GB an hour** on the
+machine this was tested against — roughly 100 GB a day. Three days of that does
+not fit on most Home Assistant machines, so set `retain_days` to what your disk
+can actually hold before leaving it to run.
 
 Everything else — motion thresholds, which labels to detect, retention, zones —
 lives in `config.yaml`, because an add-on options schema cannot express a zone

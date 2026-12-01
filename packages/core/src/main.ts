@@ -56,6 +56,27 @@ async function main(): Promise<void> {
     else logger.warn(`ignoring MAGPIE_PORT=${process.env.MAGPIE_PORT}: not a port number`);
   }
 
+  // Retention, for the same reason: on a supervised install this is the
+  // difference between a system that prunes and one that fills its disk, and
+  // the config file is not reachable from there.
+  for (const [name, key] of [
+    ['MAGPIE_RETAIN_DAYS', 'retainDays'],
+    ['MAGPIE_RETAIN_EVENT_DAYS', 'retainEventDays'],
+  ] as const) {
+    const raw = process.env[name];
+    if (!raw) continue;
+    const days = Number(raw);
+    if (Number.isFinite(days) && days > 0) config.record[key] = days;
+    else logger.warn(`ignoring ${name}=${raw}: expected a positive number of days`);
+  }
+  if (config.record.retainEventDays < config.record.retainDays) {
+    logger.warn(
+      'retainEventDays is below retainDays, which would delete event footage before ordinary ' +
+        'footage; raising it to match',
+    );
+    config.record.retainEventDays = config.record.retainDays;
+  }
+
   // Resolve dataDir relative to the repo root, not the process cwd, so the
   // server behaves the same however it was launched.
   config.dataDir = path.isAbsolute(config.dataDir)
