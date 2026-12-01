@@ -3,6 +3,7 @@ import { api, formatClock, useLiveFeed, usePolled, type CameraSummary } from './
 import { CameraCard } from './components/CameraCard';
 import { EventReview } from './components/EventReview';
 import { ZoneEditor } from './components/ZoneEditor';
+import { AddCamera } from './components/AddCamera';
 
 type Tab = 'live' | 'events' | 'zones' | 'system';
 
@@ -19,7 +20,10 @@ export function App(): JSX.Element {
   // Status is polled as well as pushed: the WebSocket carries changes, but a
   // page opened mid-session needs the current frame counts and plugin list,
   // and polling is also how we notice the server has gone away entirely.
-  const { data: status, error: statusError } = usePolled(() => api.status(), 5_000);
+  const { data: status, error: statusError, reload: reloadStatus } = usePolled(
+    () => api.status(),
+    5_000,
+  );
 
   // The socket's partial updates are layered over the polled snapshot, so the
   // motion pip reacts instantly while the counters stay accurate.
@@ -97,11 +101,14 @@ export function App(): JSX.Element {
         {tab === 'live' && (
           <>
             {cameras.length === 0 ? (
-              <div className="panel">
-                <div className="empty">
-                  <strong>No cameras yet</strong>
-                  Add one to <code>{status?.configFile ?? 'config/config.yaml'}</code> and
-                  restart.
+              <div className="stack">
+                <AddCamera onAdded={reloadStatus} />
+                <div className="panel">
+                  <div className="empty">
+                    <strong>No cameras yet</strong>
+                    Give an address above, or add one by hand to{' '}
+                    <code>{status?.configFile ?? 'config/config.yaml'}</code> and restart.
+                  </div>
                 </div>
               </div>
             ) : (
@@ -125,6 +132,7 @@ export function App(): JSX.Element {
 
         {tab === 'system' && (
           <div className="stack">
+            <AddCamera onAdded={reloadStatus} />
             <section className="panel">
               <div className="panel-head">
                 <h2>Server</h2>

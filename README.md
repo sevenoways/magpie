@@ -89,6 +89,32 @@ should see a live tile, motion flagging, and segments accumulating under
 
 ### Adding a real camera
 
+The short way is to let the camera tell you. Open the dashboard, put the
+address of a camera or NVR into **Add a camera**, and Magpie asks it over
+ONVIF what it carries:
+
+- a camera answers with its streams, and Magpie pairs the largest to recording
+  and the smallest to detection, which is the setting that matters most for CPU
+  and the one people most often get wrong;
+- an NVR answers with one profile per channel, so one address can yield eight
+  cameras at once, correctly separated.
+
+What it writes is an ordinary `camera-rtsp` entry — nothing ONVIF-specific
+survives into the config — with the clean URLs in `config.yaml` and the
+credentialed ones in `config.local.yaml`. Cameras are built at startup, so
+restart to begin recording.
+
+**Scan network** sends a WS-Discovery probe, which finds devices without an
+address, but multicast does not cross a container network bridge: inside the
+Home Assistant app it usually finds nothing even when cameras are there. Typing
+the address always works.
+
+ONVIF often needs its own account on the camera rather than the one you use for
+the web page, and a camera whose clock has drifted will reject the credentials
+(Magpie reads the device's own clock first to avoid that).
+
+#### By hand
+
 Edit `config/config.yaml`. Either give the stream URLs directly:
 
 ```yaml

@@ -26,6 +26,7 @@ COPY packages/web/package.json ./packages/web/
 COPY plugins/camera-rtsp/package.json ./plugins/camera-rtsp/
 COPY plugins/detect-demo/package.json ./plugins/detect-demo/
 COPY plugins/detect-onnx/package.json ./plugins/detect-onnx/
+COPY plugins/discover-onvif/package.json ./plugins/discover-onvif/
 COPY plugins/homekit/package.json ./plugins/homekit/
 COPY plugins/mqtt-ha/package.json ./plugins/mqtt-ha/
 RUN npm ci --no-audit --no-fund

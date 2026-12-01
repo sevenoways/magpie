@@ -39,15 +39,17 @@ The better answer is an mDNS repeater, or asking the Supervisor for host
 networking only when the HomeKit plugin is enabled — neither of which exists
 yet.
 
+**Discovery that works inside the app.** Probing a known address is done, and
+an NVR's channels come out as separate cameras. The network-wide WS-Discovery
+probe is written but useless behind the add-on's network bridge, because
+multicast does not cross it. Fixing it means host networking, or asking the
+Supervisor for a multicast route — the same problem HomeKit has.
+
 **Hardware decoding.** Motion detection decodes every sampled frame in
 software. On a Pi or an N100 with several cameras that is the ceiling, and
 VAAPI or V4L2 decode would raise it considerably. It also decides whether the
 add-on should ask for `/dev/dri`, which today it does not, because nothing
 would use it.
-
-**ONVIF discovery.** Find cameras on the network and read their stream URLs
-automatically, instead of relying on vendor presets. Mostly removes setup
-friction rather than adding capability.
 
 **Snapshot-based detection for stationary objects.** Motion-gated detection
 cannot see something that arrives and then stays still, because the background

@@ -1,0 +1,15 @@
+{
+  "name": "@magpie/plugin-discover-onvif",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Find cameras and their streams over ONVIF",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "magpie": {
+    "plugin": "./dist/index.js"
+  },
+  "dependencies": {
+    "@magpie/sdk": "0.1.0"
+  }
+}

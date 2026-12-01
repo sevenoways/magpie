@@ -235,6 +235,103 @@ export async function saveZones(
   throw new Error(`camera "${cameraId}" is not declared in ${absolute} or ${localPath}`);
 }
 
+export interface AddCameraResult {
+  /** The tracked file the camera was written to. */
+  file: string;
+  /** The override file the credentials went to, when there were any. */
+  localFile?: string;
+}
+
+/**
+ * Append a camera to config.yaml, and its credentials to config.local.yaml.
+ *
+ * The split is the point. A discovered camera arrives as a URL with a password
+ * in it, and writing that into the tracked file would put a credential in the
+ * file people commit and paste into forum posts. So the tracked file gets the
+ * camera with clean URLs, the gitignored file gets the same id with the
+ * credentialed ones, and the loader merges them by id at startup. Either file
+ * alone is useless to a thief; either file alone is also harmless to share.
+ *
+ * Edited as YAML documents rather than re-serialised, for the same reason
+ * saveZones does it: re-writing the whole config would flatten every default
+ * into it and strip the comments that explain the settings.
+ */
+export async function addCamera(
+  mainFile: string,
+  camera: { id: string; name?: string; options: Record<string, unknown> },
+  secrets?: Record<string, unknown>,
+): Promise<AddCameraResult> {
+  if (!/^[a-z0-9_-]+$/i.test(camera.id)) {
+    // Same rule the loader validates against, enforced before writing rather
+    // than after, so a bad id is a refusal and not a camera that silently
+    // never appears.
+    throw new Error(
+      `camera id "${camera.id}" must use only letters, digits, - and _ (it becomes a folder name and an MQTT topic)`,
+    );
+  }
+
+  const absolute = path.resolve(mainFile);
+  const doc = (await readYamlDocument(absolute)) ?? new YAML.Document({});
+  if (cameraIndex(doc, camera.id) !== -1) {
+    throw new Error(`camera "${camera.id}" is already in ${path.basename(absolute)}`);
+  }
+
+  const cameras = doc.get('cameras');
+  if (!YAML.isSeq(cameras)) doc.set('cameras', doc.createNode([]));
+  const seq = doc.get('cameras') as YAML.YAMLSeq;
+  const entry = doc.createNode({
+    id: camera.id,
+    ...(camera.name ? { name: camera.name } : {}),
+    options: camera.options,
+  });
+  seq.add(entry);
+  // An empty "cameras: []" is a flow sequence, and the library keeps that
+  // style for anything added to it — so a file written here would come out as
+  // one long bracketed line. This is a file people edit by hand, and block
+  // style is the whole reason the config is YAML rather than JSON.
+  blockStyle(seq);
+  blockStyle(entry);
+  await writeFile(absolute, doc.toString({ lineWidth: 100 }), 'utf8');
+
+  if (!secrets || !Object.keys(secrets).length) return { file: absolute };
+
+  const localPath = localConfigPath(absolute);
+  const localDoc = (await readYamlDocument(localPath)) ?? newLocalDocument();
+  if (cameraIndex(localDoc, camera.id) === -1) {
+    const localCameras = localDoc.get('cameras');
+    if (!YAML.isSeq(localCameras)) localDoc.set('cameras', localDoc.createNode([]));
+    const localSeq = localDoc.get('cameras') as YAML.YAMLSeq;
+    const localEntry = localDoc.createNode({ id: camera.id, options: secrets });
+    localSeq.add(localEntry);
+    blockStyle(localSeq);
+    blockStyle(localEntry);
+  }
+  await writeFile(localPath, localDoc.toString({ lineWidth: 100 }), 'utf8');
+  return { file: absolute, localFile: localPath };
+}
+
+/** Force block style on a node and everything under it. */
+function blockStyle(node: unknown): void {
+  if (YAML.isSeq(node) || YAML.isMap(node)) {
+    node.flow = false;
+    for (const item of node.items as unknown[]) {
+      if (YAML.isPair(item)) blockStyle(item.value);
+      else blockStyle(item);
+    }
+  }
+}
+
+/** A fresh override file, with the explanation at the top: it is created
+ *  automatically, and someone will find it later wondering what it is. */
+function newLocalDocument(): YAML.Document {
+  const doc = new YAML.Document({});
+  doc.commentBefore =
+    ' Credentials, merged over config.yaml by id at startup.\n' +
+    ' This file is gitignored on purpose: config.yaml is meant to be shared,\n' +
+    ' and this is the half that must not be.';
+  return doc;
+}
+
 async function readYamlDocument(file: string): Promise<YAML.Document | undefined> {
   let raw: string;
   try {

@@ -89,6 +89,13 @@ cameras:
       main: rtsp://192.168.1.50:554/stream1
 ```
 
+Or skip the file entirely: open the dashboard and use **Add a camera**. Give
+it the address of a camera or NVR and Magpie asks the device over ONVIF what it
+carries, then writes both files for you — a recorder answers with one entry per
+channel. **Scan network** is there too, but multicast does not cross the app's
+network bridge, so inside Home Assistant it usually finds nothing; the address
+always works.
+
 Put the passwords in `config.local.yaml`, beside it in that same folder
 (`/addon_config/config.local.yaml` as the container sees it), rather than in
 `config.yaml`: the two are merged, cameras matched by `id`, and keeping them

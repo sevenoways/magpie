@@ -9,7 +9,7 @@ import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
-import { saveZones } from './config.js';
+import { addCamera, saveZones } from './config.js';
 
 /** Events pushed to connected browsers. Deliberately a whitelist: raw
  *  per-frame detections would flood a socket for no benefit. */
@@ -149,6 +149,9 @@ export class ApiServer {
     }
 
     if (route === '/api/status') return this.getStatus(res);
+    // Before the listing: a bare /api/cameras route that ignored the method
+    // answered POSTs with the camera list, which looked like a silent success.
+    if (route === '/api/cameras' && req.method === 'POST') return this.postCamera(req, res);
     if (route === '/api/cameras') return sendJson(res, 200, this.opts.cameras.describeCameras());
     if (route === '/api/config') return this.getConfig(res);
     if (route === '/api/events') return this.getEvents(url, res);
@@ -189,7 +192,7 @@ export class ApiServer {
     const { cameras, store, plugins } = this.opts;
     sendJson(res, 200, {
       ok: true,
-      version: '0.1.2',
+      version: '0.2.0',
       uptimeSeconds: Math.round(process.uptime()),
       // The path, so the UI can tell you where to add a camera instead of
       // guessing. Under Home Assistant it is nowhere near the repository
@@ -394,6 +397,52 @@ export class ApiServer {
       );
     }
     sendJson(res, 200, { ok: true, zones: camera.zones, shadowed: saved.shadowed });
+  }
+
+  /**
+   * Add a camera to the configuration.
+   *
+   * Writes only; it does not start the camera. Magpie builds its pipelines at
+   * startup, so a camera added here begins recording on the next restart —
+   * which the response says plainly rather than leaving the dashboard looking
+   * like nothing happened.
+   */
+  private async postCamera(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    let body: { id?: string; name?: string; options?: Record<string, unknown>; secrets?: Record<string, unknown> };
+    try {
+      body = JSON.parse(await readBody(req)) as typeof body;
+    } catch {
+      sendJson(res, 400, { error: 'body must be JSON' });
+      return;
+    }
+
+    if (!body.id || !body.options || typeof body.options !== 'object') {
+      sendJson(res, 400, { error: 'id and options are required' });
+      return;
+    }
+
+    try {
+      const result = await addCamera(
+        this.opts.configFile,
+        { id: body.id, name: body.name, options: body.options },
+        body.secrets,
+      );
+      this.opts.log.info(
+        `camera ${body.id} written to ${path.basename(result.file)}` +
+          (result.localFile ? ` with credentials in ${path.basename(result.localFile)}` : ''),
+      );
+      sendJson(res, 201, {
+        ok: true,
+        id: body.id,
+        file: result.file,
+        localFile: result.localFile,
+        // There is no hot reload, and pretending otherwise would be worse than
+        // saying so.
+        restartRequired: true,
+      });
+    } catch (err) {
+      sendJson(res, 400, { error: (err as Error).message });
+    }
   }
 
   private async handlePluginRoute(

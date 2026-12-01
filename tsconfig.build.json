@@ -24,6 +24,9 @@
     },
     {
       "path": "./plugins/detect-demo"
+    },
+    {
+      "path": "./plugins/discover-onvif"
     }
   ]
 }

@@ -45,6 +45,46 @@ export interface DetectionEvent {
   hasSnapshot: boolean;
 }
 
+export interface OnvifProfile {
+  token: string;
+  name: string;
+  width?: number;
+  height?: number;
+  encoding?: string;
+  fps?: number;
+  streamUri?: string;
+}
+
+export interface SuggestedCamera {
+  id: string;
+  name: string;
+  options: { main: string; sub?: string };
+  /** Credentialed URLs, which the server puts in the gitignored file. */
+  secrets?: { main: string; sub?: string };
+  profiles: OnvifProfile[];
+}
+
+export interface ProbeResult {
+  device: {
+    host: string;
+    port: number;
+    manufacturer?: string;
+    model?: string;
+    firmware?: string;
+    serial?: string;
+    profiles: OnvifProfile[];
+  };
+  cameras: SuggestedCamera[];
+}
+
+export interface DiscoveredDevice {
+  xaddr: string;
+  host: string;
+  port: number;
+  name?: string;
+  hardware?: string;
+}
+
 export interface LogLine {
   level: 'debug' | 'info' | 'warn' | 'error';
   scope: string;
@@ -123,6 +163,45 @@ export const api = {
       throw new Error(`could not save zones: ${response.status} ${detail}`);
     }
   },
+  /** Ask one address what cameras it has. The reply carries no password,
+   *  even though the request did. */
+  probeOnvif: async (body: {
+    host: string;
+    port?: number;
+    username?: string;
+    password?: string;
+  }): Promise<ProbeResult> => {
+    const response = await fetch(apiUrl('/api/plugins/discover-onvif/probe'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = (await response.json()) as ProbeResult & { error?: string };
+    if (!response.ok) throw new Error(data.error ?? `probe failed: ${response.status}`);
+    return data;
+  },
+
+  discoverOnvif: () =>
+    getJson<{ devices: DiscoveredDevice[]; note?: string }>(
+      '/api/plugins/discover-onvif/discover',
+    ),
+
+  addCamera: async (camera: SuggestedCamera): Promise<{ restartRequired: boolean }> => {
+    const response = await fetch(apiUrl('/api/cameras'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: camera.id,
+        name: camera.name,
+        options: camera.options,
+        secrets: camera.secrets,
+      }),
+    });
+    const data = (await response.json()) as { restartRequired?: boolean; error?: string };
+    if (!response.ok) throw new Error(data.error ?? `could not add camera: ${response.status}`);
+    return { restartRequired: data.restartRequired ?? true };
+  },
+
   snapshotUrl: (cameraId: string) => apiUrl(`/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`),
   streamUrl: (cameraId: string, fps = 4) => apiUrl(`/api/cameras/${cameraId}/stream.mjpeg?fps=${fps}`),
   eventSnapshotUrl: (eventId: string) => apiUrl(`/api/events/${eventId}/snapshot.jpg`),
