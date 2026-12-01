@@ -1,10 +1,16 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
-import { DEFAULT_THRESHOLD, bestMatch, isUsefulExample, type Person } from './people.js';
+import {
+  DEFAULT_THRESHOLD,
+  bestMatch,
+  isUsefulExample,
+  similarity,
+  type Person,
+} from './people.js';
 
 /**
  * Putting names to faces, on your own machine.
@@ -47,6 +53,11 @@ interface Store {
 
 const MAX_UNKNOWN = 40;
 
+/** Snapshots are decoded to this width, whatever they were saved at. Faces
+ *  smaller than a few dozen pixels across are not recognisable anyway, and a
+ *  5120-wide frame would cost a great deal to decode for nothing. */
+const DECODE_WIDTH = 640;
+
 class FaceRecognitionPlugin implements MagpiePlugin {
   readonly id = 'recognise-faces';
   readonly name = 'Face Recognition';
@@ -59,6 +70,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private settings: FaceSettings = {};
   private host?: PluginHost;
   private unsubscribe?: () => void;
+  private scan?: { done: number; total: number; found: number };
 
   async onLoad(host: PluginHost): Promise<void> {
     this.host = host;
@@ -172,6 +184,84 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
   }
 
+  /**
+   * Look through snapshots already on disk.
+   *
+   * Waiting for the next person to walk past is a poor way to populate a list
+   * of who has been here, when every event already kept a picture. This walks
+   * those pictures newest first and treats each like a live sighting: a known
+   * face is counted, an unknown one joins the queue to be named.
+   *
+   * Newest first because the recent ones are the people still around, and a
+   * scan of a month of footage is one somebody will stop halfway through.
+   */
+  private async scanStoredSnapshots(limit: number): Promise<void> {
+    if (!this.recogniser?.ready || !this.ort || !this.host) return;
+
+    const root = path.join(this.host.config.dataDir, 'snapshots');
+    const files: Array<{ path: string; at: number }> = [];
+
+    let cameras: string[];
+    try {
+      cameras = await readdir(root);
+    } catch {
+      this.host.log.warn(`no snapshots to scan at ${root}`);
+      return;
+    }
+
+    for (const camera of cameras) {
+      let names: string[];
+      try {
+        names = await readdir(path.join(root, camera));
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith('.jpg')) continue;
+        const full = path.join(root, camera, name);
+        try {
+          files.push({ path: full, at: (await stat(full)).mtimeMs });
+        } catch {
+          // Deleted by retention while we looked at it.
+        }
+      }
+    }
+
+    files.sort((a, b) => b.at - a.at);
+    const chosen = files.slice(0, limit);
+    this.scan = { done: 0, total: chosen.length, found: 0 };
+    this.host.log.info(`scanning ${chosen.length} stored snapshot(s) for faces`);
+
+    for (const file of chosen) {
+      if (!this.scan) break; // Cancelled by an unload.
+      try {
+        const image = await decodeJpeg(this.host.config.ffmpegPath, file.path);
+        const faces = await this.recogniser.recognise(image, this.ort);
+        const threshold = this.settings.threshold ?? DEFAULT_THRESHOLD;
+
+        for (const face of faces) {
+          const match = bestMatch(face.embedding, this.store.people, threshold);
+          if (match) continue; // Already known; a stored picture adds nothing.
+          const eventId = path.basename(file.path, '.jpg');
+          const cameraId = path.basename(path.dirname(file.path));
+          await this.remember({ id: eventId, cameraId }, face.embedding, image, face);
+          this.scan.found += 1;
+        }
+      } catch {
+        // One unreadable snapshot is not a reason to abandon the rest.
+      }
+      this.scan.done += 1;
+      // Yield between images: on a Pi this is the heaviest thing running, and
+      // recording matters more than filling a list quickly.
+      await delay(50);
+    }
+
+    this.host.log.info(
+      `scan finished: ${this.scan.found} new face(s) from ${this.scan.done} snapshot(s)`,
+    );
+    this.scan = undefined;
+  }
+
   /** Keep an unrecognised face so it can be named later. */
   private async remember(
     event: { id: string; cameraId: string },
@@ -180,6 +270,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     face: { x: number; y: number; width: number; height: number },
   ): Promise<void> {
     if (!this.host) return;
+
+    // One stranger, one entry.
+    //
+    // A person who lingers produces an event every few seconds, and each one
+    // carries the same face. Without this the queue fills with forty copies
+    // of whoever stood on the doorstep longest, and the people seen once —
+    // the ones you actually want to look at — fall off the end.
+    const duplicate = this.store.unknown.find(
+      (face) => similarity(embedding, face.embedding) > 0.6,
+    );
+    if (duplicate) return;
+
     const id = randomUUID();
     const facesDir = path.join(this.storageDir, 'faces');
     await mkdir(facesDir, { recursive: true });
@@ -210,6 +312,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       body: {
         enabled: this.settings.enabled === true,
         ready: Boolean(this.recogniser?.ready),
+        scanning: this.scan,
         people: this.store.people.map((person) => ({
           id: person.id,
           name: person.name,
@@ -238,6 +341,23 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       } catch {
         return { status: 404, body: { error: 'the crop is no longer on disk' } };
       }
+    });
+
+    // Go back over snapshots already recorded.
+    host.route('POST', '/scan', async (req) => {
+      if (!this.recogniser?.ready) {
+        return { status: 400, body: { error: 'face recognition is not running' } };
+      }
+      if (this.scan) {
+        return { status: 409, body: { error: 'a scan is already running', progress: this.scan } };
+      }
+      const body = (req.body ?? {}) as { limit?: number };
+      const limit = Math.min(Math.max(Number(body.limit) || 200, 1), 2000);
+      // Deliberately not awaited: a scan of hundreds of images takes minutes
+      // on a Pi, and an HTTP request that hangs for minutes is a worse answer
+      // than one that says it has started.
+      void this.scanStoredSnapshots(limit);
+      return { body: { ok: true, started: true, limit } };
     });
 
     // Name one of the waiting faces, creating the person if they are new.
@@ -315,6 +435,9 @@ function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
     const child = spawn(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-i', file,
+      // Width fixed, height whatever the aspect ratio gives, rounded to an
+      // even number because odd dimensions upset some pixel formats.
+      '-vf', `scale=${DECODE_WIDTH}:-2`,
       '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
     ]);
     const chunks: Buffer[] = [];
@@ -328,12 +451,17 @@ function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
         return;
       }
       const data = Buffer.concat(chunks);
-      // The snapshot's size is not recorded anywhere, so it is recovered from
-      // the pixel count — snapshots are always the detection frame's shape.
-      const width = 640;
+      // Scaled to a known width on the way out, so the shape is arithmetic
+      // rather than an assumption.
+      //
+      // This used to assume 640, which is what Magpie's own snapshots happen
+      // to be — so it worked on live events and silently rejected every other
+      // image, including every one in a scan of stored pictures. An assumption
+      // that holds for the case you tested is the worst kind.
+      const width = DECODE_WIDTH;
       const height = data.length / (width * 3);
-      if (!Number.isInteger(height)) {
-        reject(new Error('snapshot is not the expected size'));
+      if (!Number.isInteger(height) || height < 1) {
+        reject(new Error(`decoded ${data.length} bytes, which is not ${width} pixels wide`));
         return;
       }
       resolve({ data, width, height });

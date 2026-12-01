@@ -116,6 +116,20 @@ export function People(): JSX.Element {
     }
   };
 
+  // Going back over pictures already recorded, rather than waiting for the
+  // next person to walk past.
+  const scan = async () => {
+    setBusy('scan');
+    try {
+      await api.scanStoredFaces(200);
+      await reload();
+    } catch (err) {
+      setError((err).message);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
   const forget = async (what: { faceId?: string; personId?: string }): Promise<void> => {
     setBusy(what.faceId ?? what.personId);
     try {
@@ -134,6 +148,18 @@ export function People(): JSX.Element {
         <div className="panel-head">
           <h2>Faces to name</h2>
           <span className="count">{state.unknown.length}</span>
+          <div className="filters">
+            {state.scanning ? (
+              <span className="hint">
+                Looking through stored snapshots: {state.scanning.done} of{' '}
+                {state.scanning.total}, {state.scanning.found} found
+              </span>
+            ) : (
+              <button className="btn" onClick={() => void scan()} disabled={busy !== undefined}>
+                Scan stored snapshots
+              </button>
+            )}
+          </div>
         </div>
 
         {state.unknown.length === 0 ? (

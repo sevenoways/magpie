@@ -63,6 +63,8 @@ export interface WaitingFace {
 }
 
 export interface PeopleState {
+  /** Present while a scan of stored snapshots is running. */
+  scanning?: { done: number; total: number; found: number };
   /** False until the plugin is switched on in config. */
   enabled: boolean;
   /** True once both models are loaded. */
@@ -221,6 +223,18 @@ export const api = {
   },
 
   people: () => getJson<PeopleState>('/api/plugins/recognise-faces/people'),
+
+  scanStoredFaces: async (limit = 200): Promise<void> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/scan'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ limit }),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not start a scan: ${response.status}`);
+    }
+  },
 
   nameFace: async (body: { faceId: string; name?: string; personId?: string }): Promise<void> => {
     const response = await fetch(apiUrl('/api/plugins/recognise-faces/name'), {
