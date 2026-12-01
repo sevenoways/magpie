@@ -14,7 +14,7 @@ import { addCamera, removeCamera, saveZones } from './config.js';
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -229,7 +229,11 @@ export class ApiServer {
       // guessing. Under Home Assistant it is nowhere near the repository
       // layout the dashboard used to name.
       configFile: this.opts.configFile,
-      cameras: cameras.getStatuses(),
+      // describeCameras, not getStatuses: the same statuses plus each camera's
+      // zones. The WebSocket's hello has always sent the fuller shape, and a
+      // client that merged the two got a camera whose zones were undefined
+      // whenever the poll landed first — which blanked the dashboard.
+      cameras: cameras.describeCameras(),
       plugins: plugins.pluginIds(),
       devices: plugins.allDevices(),
       store: store.stats(),

@@ -29,7 +29,9 @@ export interface CameraSummary {
   framesReceived: number;
   detectionsRun: number;
   framesDropped: number;
-  zones: string[];
+  /** Optional because a partial update over the WebSocket carries only what
+   *  changed, and an older server did not send zones from /api/status at all. */
+  zones?: string[];
 }
 
 export interface DetectionEvent {

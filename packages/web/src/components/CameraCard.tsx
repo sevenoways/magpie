@@ -87,11 +87,11 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
           </span>
         )}
         <span className="camera-meta">
-          {camera.zones.length > 0 && (
+          {camera.zones?.length ? (
             <span title={camera.zones.join(', ')}>
               {camera.zones.length} zone{camera.zones.length === 1 ? '' : 's'}
             </span>
-          )}
+          ) : null}
           {camera.lastFrameAt ? <span>{relativeTime(camera.lastFrameAt)}</span> : null}
         </span>
       </div>
