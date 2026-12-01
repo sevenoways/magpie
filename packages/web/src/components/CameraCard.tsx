@@ -41,18 +41,20 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
     setFailed(false);
   }, [streamKey, stillTick]);
 
-  // Stills only. The live view is read by LiveStream, which parses the
-  // multipart stream itself because an <img> cannot once a proxy has stripped
-  // the boundary from the content-type.
-  const src = useMemo(() => {
-    if (!online || live) return undefined;
-    return apiUrl(`/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`);
-  }, [camera.id, live, online, stillTick]);
-
   // A live view that cannot run falls back to stills rather than to a
   // placeholder: a picture every few seconds beats "no picture available".
   const handleLiveFallback = useCallback(() => setLiveFailed(true), []);
   const showLive = live && online && !liveFailed;
+
+  // Stills, whenever the live view is not running — which includes the case
+  // where it tried and failed. This used to test `live` instead of `showLive`,
+  // so a browser that could not read the stream got no still either: the card
+  // said the camera was online and showed nothing at all, which is how it
+  // looked in the Home Assistant app on a phone.
+  const src = useMemo(() => {
+    if (!online || showLive) return undefined;
+    return apiUrl(`/api/cameras/${camera.id}/snapshot.jpg?t=${stillTick}`);
+  }, [camera.id, showLive, online, stillTick]);
 
   const statusTone =
     camera.status === 'online' ? 'ok' : camera.status === 'error' ? 'error' : undefined;

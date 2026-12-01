@@ -18,6 +18,9 @@ import { boundaryFrom, createMjpegParser } from '../mjpeg';
  * proxy preserving a header parameter.
  */
 
+/** How long to wait for the first frame before falling back to stills. */
+const FIRST_FRAME_TIMEOUT_MS = 8_000;
+
 export function LiveStream({
   cameraId,
   fps = 4,
@@ -43,9 +46,26 @@ export function LiveStream({
       // flickers through an empty src between frames.
       const previous = urlRef.current;
       urlRef.current = next;
+      // A frame arrived, so the stream works; the watchdog has done its job.
+      clearTimeout(watchdog);
       setFrameUrl(next);
       if (previous) URL.revokeObjectURL(previous);
     };
+
+    // Give up if no frame arrives, rather than waiting forever.
+    //
+    // A failure that throws is easy. The one that does not is a client which
+    // buffers the whole response instead of streaming it — some webviews do,
+    // and an MJPEG stream never ends, so the read simply never resolves. No
+    // error is raised and no frame is shown: the card sits empty while the
+    // camera reports itself online, which is exactly how this looked in the
+    // Home Assistant app on a phone.
+    const watchdog = setTimeout(() => {
+      if (!cancelled && !urlRef.current) {
+        controller.abort();
+        onFallback();
+      }
+    }, FIRST_FRAME_TIMEOUT_MS);
 
     const run = async (): Promise<void> => {
       try {
@@ -76,6 +96,7 @@ export function LiveStream({
 
     return () => {
       cancelled = true;
+      clearTimeout(watchdog);
       controller.abort();
       if (urlRef.current) {
         URL.revokeObjectURL(urlRef.current);
