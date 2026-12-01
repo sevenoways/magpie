@@ -115,6 +115,19 @@ async function main(): Promise<void> {
   }
   const store = new EventStore(databaseDir, logger);
 
+  // Where footage went last time. If it has moved, everything written before
+  // the move is stranded — retention only ever looks at the current directory
+  // — so the dashboard can offer to clear it rather than leaving tens of
+  // gigabytes nobody can reach without a shell.
+  const previousDataDir = store.getMeta('dataDir');
+  if (previousDataDir && previousDataDir !== config.dataDir) {
+    logger.info(
+      `footage used to be written to ${previousDataDir}; it is now ${config.dataDir}. ` +
+        'The old directory is still on disk and can be cleared from the System tab.',
+    );
+  }
+  store.setMeta('dataDir', config.dataDir);
+
   // Mirror log lines onto the bus so the web UI can show them live.
   logger.addSink((entry) => bus.emit('log', entry));
 
@@ -148,6 +161,8 @@ async function main(): Promise<void> {
   const api = new ApiServer({
     config,
     configFile: file,
+    databaseDir,
+    ...(previousDataDir && previousDataDir !== config.dataDir ? { previousDataDir } : {}),
     bus,
     store,
     cameras,

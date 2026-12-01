@@ -57,6 +57,21 @@ export class EventStore {
     this.log.info(`event store ready at ${file}`);
   }
 
+  /** A value that should outlive a restart. Used for knowing where footage
+   *  was written last time, which is how orphaned storage is found at all. */
+  getMeta(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row?.value;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?')
+      .run(key, value, value);
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS events (
@@ -74,6 +89,11 @@ export class EventStore {
       CREATE INDEX IF NOT EXISTS idx_events_started  ON events (started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_events_camera   ON events (camera_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_events_label    ON events (label, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS segments (
         path       TEXT PRIMARY KEY,

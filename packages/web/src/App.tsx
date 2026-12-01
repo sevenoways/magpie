@@ -6,6 +6,7 @@ import { ZoneEditor } from './components/ZoneEditor';
 import { AddCamera } from './components/AddCamera';
 import { UpdateCheck } from './components/UpdateCheck';
 import { ConfiguredCameras } from './components/ConfiguredCameras';
+import { PreviousStorage } from './components/PreviousStorage';
 
 type Tab = 'live' | 'events' | 'zones' | 'system';
 
@@ -134,6 +135,7 @@ export function App(): JSX.Element {
 
         {tab === 'system' && (
           <div className="stack">
+            <PreviousStorage />
             <UpdateCheck current={status?.version} />
             <AddCamera onAdded={reloadStatus} />
             <ConfiguredCameras cameras={cameras} onChanged={reloadStatus} />

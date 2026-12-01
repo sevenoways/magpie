@@ -47,6 +47,17 @@ export interface DetectionEvent {
   hasSnapshot: boolean;
 }
 
+export interface PreviousStorage {
+  present: boolean;
+  path: string;
+  exists: boolean;
+  /** Magpie's own directories found there. */
+  entries: string[];
+  /** Anything else, which blocks removal. */
+  unexpected: string[];
+  bytes: number;
+}
+
 export interface UpdateCheck {
   enabled: boolean;
   current: string;
@@ -183,6 +194,28 @@ export const api = {
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error ?? `could not remove camera: ${response.status}`);
     }
+  },
+
+  previousStorage: () => getJson<PreviousStorage>('/api/storage/previous'),
+
+  /** The path is sent back only so the server can refuse if it disagrees —
+   *  it deletes the directory it recorded, not one chosen here. */
+  cleanupPreviousStorage: async (
+    expected: string,
+  ): Promise<{ path: string; removed: string[]; bytes: number }> => {
+    const response = await fetch(apiUrl('/api/storage/cleanup'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: true, path: expected }),
+    });
+    const data = (await response.json()) as {
+      path?: string;
+      removed?: string[];
+      bytes?: number;
+      error?: string;
+    };
+    if (!response.ok) throw new Error(data.error ?? `cleanup failed: ${response.status}`);
+    return { path: data.path ?? expected, removed: data.removed ?? [], bytes: data.bytes ?? 0 };
   },
 
   /** Only called when someone presses the button; never on a timer. */

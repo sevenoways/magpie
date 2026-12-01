@@ -186,7 +186,10 @@ and every clip reference with it, while the clips are ordinary files that
 survive almost anything.
 
 Changing `data_dir` starts a fresh database: the old events are not migrated,
-and the old footage stays where it was until you delete it.
+and the old footage stays where it was. Magpie notices — the **System** tab
+then offers to remove the previous directory, and reports how much that frees.
+It will only ever remove the directory it recorded for itself, only the
+directories it created, and only when nothing else is in there.
 
 ## Storage
 

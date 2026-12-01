@@ -10,11 +10,12 @@ import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
 import { addCamera, removeCamera, saveZones } from './config.js';
+import { assessCleanup, inspectDataDir, removeDataDir } from './cleanup.js';
 
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -55,6 +56,10 @@ const MJPEG_BOUNDARY = 'magpieframe';
 export interface ApiOptions {
   config: MagpieConfig;
   configFile: string;
+  /** Where the database lives, which cleanup must never touch. */
+  databaseDir?: string;
+  /** Where footage was written before the data directory moved, if it did. */
+  previousDataDir?: string;
   bus: EventBus;
   store: EventStore;
   cameras: CameraManager;
@@ -182,6 +187,10 @@ export class ApiServer {
     if (route === '/api/cameras') return sendJson(res, 200, this.opts.cameras.describeCameras());
     if (route === '/api/config') return this.getConfig(res);
     if (route === '/api/update/check') return this.checkForUpdate(res);
+    if (route === '/api/storage/previous') return this.getPreviousStorage(res);
+    if (route === '/api/storage/cleanup' && req.method === 'POST') {
+      return this.cleanupStorage(req, res);
+    }
     if (route === '/api/events') return this.getEvents(url, res);
 
     let match: RegExpExecArray | null;
@@ -470,6 +479,76 @@ export class ApiServer {
       sendJson(res, 200, { ok: true, id: cameraId, restartRequired: true });
     } catch (err) {
       sendJson(res, 404, { error: (err as Error).message });
+    }
+  }
+
+  /** Footage stranded by a move, if there is any. */
+  private async getPreviousStorage(res: http.ServerResponse): Promise<void> {
+    const previous = this.opts.previousDataDir;
+    if (!previous) {
+      sendJson(res, 200, { present: false });
+      return;
+    }
+    const report = await inspectDataDir(previous);
+    sendJson(res, 200, {
+      present: report.exists && (report.entries.length > 0 || report.unexpected.length > 0),
+      ...report,
+    });
+  }
+
+  /**
+   * Remove a previous data directory.
+   *
+   * Only the one the server itself recorded, never a path the caller chose.
+   * That is the whole security model here: a service that mounts /media and
+   * /share read-write must not take deletion targets from anyone, and a
+   * dashboard behind ingress has no user accounts of its own to trust.
+   */
+  private async cleanupStorage(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const previous = this.opts.previousDataDir;
+    if (!previous) {
+      sendJson(res, 404, { error: 'there is no previous data directory to remove' });
+      return;
+    }
+
+    let body: { confirm?: boolean; path?: string };
+    try {
+      body = JSON.parse(await readBody(req)) as typeof body;
+    } catch {
+      sendJson(res, 400, { error: 'body must be JSON' });
+      return;
+    }
+    if (!body.confirm) {
+      sendJson(res, 400, { error: 'confirm must be true' });
+      return;
+    }
+    // The path is checked against the recorded one rather than used: it means
+    // the caller is deleting what it thinks it is deleting.
+    if (body.path && body.path !== previous) {
+      sendJson(res, 409, {
+        error: `this server's previous data directory is ${previous}, not ${body.path}`,
+      });
+      return;
+    }
+
+    const verdict = assessCleanup({
+      target: previous,
+      inUse: [this.opts.config.dataDir, this.opts.databaseDir ?? this.opts.config.dataDir],
+    });
+    if (!verdict.ok) {
+      sendJson(res, 400, { error: verdict.reason });
+      return;
+    }
+
+    try {
+      const result = await removeDataDir(verdict.target);
+      this.opts.log.info(
+        `removed previous data directory ${verdict.target} (${result.removed.join(', ')}, ` +
+          `${(result.bytes / 1024 ** 3).toFixed(1)} GB)`,
+      );
+      sendJson(res, 200, { ok: true, path: verdict.target, ...result });
+    } catch (err) {
+      sendJson(res, 400, { error: (err as Error).message });
     }
   }
 
