@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { MagpiePlugin, PluginHost } from '@magpie/sdk';
+import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
+import { cropPerson, findSegment, type Box } from './frames.js';
 import {
   DEFAULT_THRESHOLD,
   bestMatch,
@@ -53,10 +54,32 @@ interface Store {
 
 const MAX_UNKNOWN = 40;
 
+/** Events held while their footage is written. A busy street should not be
+ *  able to grow this without bound. */
+const MAX_WAITING = 200;
+
 /** Snapshots are decoded to this width, whatever they were saved at. Faces
  *  smaller than a few dozen pixels across are not recognisable anyway, and a
  *  5120-wide frame would cost a great deal to decode for nothing. */
 const DECODE_WIDTH = 640;
+
+/** A person cut from a recorded frame is scaled to this width before being
+ *  looked at. The crop is already just one person, so 640 pixels across them
+ *  leaves a face of roughly a hundred — where a whole-frame snapshot left
+ *  four. */
+const CROP_WIDTH = 640;
+
+/** How long an event waits for the footage covering it to be announced. The
+ *  recorder notices a closed segment within five seconds and segments run
+ *  tens of seconds, so a few minutes is generous; past that, nothing was
+ *  recorded. */
+const WAIT_FOR_FOOTAGE_MS = 3 * 60_000;
+
+/** The parts of an event that matter to a face: who to look at, when, and
+ *  where in the frame. */
+type FaceEvent = Pick<DetectionEvent, 'id' | 'cameraId' | 'startedAt' | 'box'> & {
+  label?: string;
+};
 
 class FaceRecognitionPlugin implements MagpiePlugin {
   readonly id = 'recognise-faces';
@@ -69,8 +92,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private storageDir = '';
   private settings: FaceSettings = {};
   private host?: PluginHost;
-  private unsubscribe?: () => void;
+  private unsubscribe: Array<() => void> = [];
   private scan?: { done: number; total: number; found: number };
+  /** Person events whose footage has not been written yet. */
+  private waiting: FaceEvent[] = [];
 
   async onLoad(host: PluginHost): Promise<void> {
     this.host = host;
@@ -120,22 +145,38 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     );
 
     // Snapshots, not frames: one look per event is enough to learn who it was.
-    this.unsubscribe = host.on('event.new', (event) => {
-      void this.examine(event as { id: string; cameraId: string; label: string });
-    });
+    this.unsubscribe.push(
+      host.on('event.new', (event) => {
+        if (event.label !== 'person') return;
+        // Two looks at every person: the snapshot now, because it is already
+        // on disk and a close face is recognisable in it, and the recording
+        // once the segment closes, because a distant face is not.
+        void this.examine(event);
+        this.waiting.push(event);
+        if (this.waiting.length > MAX_WAITING) this.waiting.shift();
+      }),
+      host.on('recording.segment', (segment) => this.onSegment(segment)),
+    );
   }
 
   async onUnload(): Promise<void> {
-    this.unsubscribe?.();
+    for (const off of this.unsubscribe) off();
+    this.unsubscribe = [];
     await this.save();
   }
 
-  /** Look at one event's snapshot, if it was a person. */
-  private async examine(event: { id: string; cameraId: string; label: string }): Promise<void> {
-    if (!this.recogniser?.ready || !this.ort || !this.host) return;
-    // Only people have faces worth looking for, and only a person event will
-    // ever have one in frame.
+  /** Look at a live event's snapshot, if it was a person. */
+  private async examine(event: FaceEvent): Promise<void> {
     if (event.label !== 'person') return;
+    // The core writes the snapshot as the event opens, so give it a moment
+    // rather than racing it for the file.
+    await delay(1500);
+    await this.examineSnapshot(event);
+  }
+
+  /** Look at the snapshot of an event already written. */
+  private async examineSnapshot(event: FaceEvent): Promise<void> {
+    if (!this.host) return;
 
     const snapshot = path.join(
       this.host.config.dataDir,
@@ -144,16 +185,64 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       `${event.id}.jpg`,
     );
 
-    // The core writes the snapshot as the event opens, so give it a moment
-    // rather than racing it for the file.
-    await delay(1500);
-
     let image: RgbImage;
     try {
       image = await decodeJpeg(this.host.config.ffmpegPath, snapshot);
     } catch {
       return;
     }
+    await this.consider(event, image);
+  }
+
+  /**
+   * Look again at an event, in the recording, once the footage exists.
+   *
+   * The snapshot is the detection frame — 640 pixels wide, however large the
+   * camera's picture is. On a 5120-wide stream that is an eight-fold
+   * reduction, and anyone more than a few metres away arrives with a face four
+   * or five pixels across, which is not a face to any detector. The recording
+   * kept the full frame, so the same moment is worth a second look at the
+   * resolution it was actually captured in.
+   *
+   * It has to wait: an mp4 ffmpeg still has open cannot be read at all, so
+   * this runs when the segment covering the event is closed and announced.
+   */
+  private async examineRecording(
+    event: FaceEvent,
+    segment: { path: string; offset: number },
+  ): Promise<void> {
+    if (!this.host || !event.box) return;
+
+    let image: RgbImage;
+    try {
+      image = await cropPerson({
+        ffmpegPath: this.host.config.ffmpegPath,
+        segment: segment.path,
+        offset: segment.offset,
+        box: event.box,
+        width: CROP_WIDTH,
+      });
+    } catch (err) {
+      this.host.log.debug(
+        `could not crop ${event.id} out of ${path.basename(segment.path)}: ` +
+          (err as Error).message,
+      );
+      return;
+    }
+    await this.consider(event, image);
+  }
+
+  /**
+   * Find the faces in one picture and either greet them or queue them.
+   *
+   * Shared by all three ways a picture arrives — a live snapshot, the
+   * recording behind it, and a scan of old footage — so a face found by any of
+   * them is treated the same way. The duplicate check in `remember` is what
+   * keeps the same person arriving twice from the snapshot and the recording
+   * from becoming two entries to name.
+   */
+  private async consider(event: FaceEvent, image: RgbImage): Promise<void> {
+    if (!this.recogniser?.ready || !this.ort || !this.host) return;
 
     let faces;
     try {
@@ -181,85 +270,116 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       }
 
       await this.remember(event, face.embedding, image, face);
+      if (this.scan) this.scan.found += 1;
     }
   }
 
   /**
-   * Look through snapshots already on disk.
+   * Match events waiting for footage against a segment that has just closed.
+   *
+   * Events arrive seconds after they happen; the segment holding them is
+   * announced up to a minute later. So a person event parks here until the
+   * footage covering it exists, and is then looked at properly.
+   */
+  private onSegment(segment: { cameraId: string; path: string; startedAt: number; duration: number }): void {
+    const endsAt = segment.startedAt + segment.duration * 1000;
+    const still: FaceEvent[] = [];
+
+    for (const event of this.waiting) {
+      if (
+        event.cameraId === segment.cameraId &&
+        event.startedAt >= segment.startedAt &&
+        event.startedAt <= endsAt
+      ) {
+        void this.examineRecording(event, {
+          path: segment.path,
+          offset: (event.startedAt - segment.startedAt) / 1000,
+        });
+        continue;
+      }
+      // Dropped rather than kept forever: an event with no segment after a
+      // few minutes had no footage recorded, and the snapshot was its only
+      // picture.
+      if (Date.now() - event.startedAt < WAIT_FOR_FOOTAGE_MS) still.push(event);
+    }
+
+    this.waiting = still;
+  }
+
+  /**
+   * Look back through footage already recorded.
    *
    * Waiting for the next person to walk past is a poor way to populate a list
-   * of who has been here, when every event already kept a picture. This walks
-   * those pictures newest first and treats each like a live sighting: a known
-   * face is counted, an unknown one joins the queue to be named.
+   * of who has been here, when the mornings are already on disk. This asks the
+   * core for its person events, newest first, finds the segment covering each
+   * one and cuts that person out of it at full resolution.
    *
    * Newest first because the recent ones are the people still around, and a
    * scan of a month of footage is one somebody will stop halfway through.
    */
-  private async scanStoredSnapshots(limit: number): Promise<void> {
+  private async scanStoredFootage(limit: number): Promise<void> {
     if (!this.recogniser?.ready || !this.ort || !this.host) return;
 
-    const root = path.join(this.host.config.dataDir, 'snapshots');
-    const files: Array<{ path: string; at: number }> = [];
-
-    let cameras: string[];
+    let events: FaceEvent[];
     try {
-      cameras = await readdir(root);
-    } catch {
-      this.host.log.warn(`no snapshots to scan at ${root}`);
+      events = await this.fetchPersonEvents(limit);
+    } catch (err) {
+      this.host.log.warn(`could not list past events to scan: ${(err as Error).message}`);
       return;
     }
 
-    for (const camera of cameras) {
-      let names: string[];
-      try {
-        names = await readdir(path.join(root, camera));
-      } catch {
-        continue;
-      }
-      for (const name of names) {
-        if (!name.endsWith('.jpg')) continue;
-        const full = path.join(root, camera, name);
-        try {
-          files.push({ path: full, at: (await stat(full)).mtimeMs });
-        } catch {
-          // Deleted by retention while we looked at it.
-        }
-      }
-    }
+    this.scan = { done: 0, total: events.length, found: 0 };
+    this.host.log.info(`scanning ${events.length} past person event(s) for faces`);
 
-    files.sort((a, b) => b.at - a.at);
-    const chosen = files.slice(0, limit);
-    this.scan = { done: 0, total: chosen.length, found: 0 };
-    this.host.log.info(`scanning ${chosen.length} stored snapshot(s) for faces`);
+    const recordings = path.join(this.host.config.dataDir, 'recordings');
+    let fromFootage = 0;
 
-    for (const file of chosen) {
+    for (const event of events) {
       if (!this.scan) break; // Cancelled by an unload.
       try {
-        const image = await decodeJpeg(this.host.config.ffmpegPath, file.path);
-        const faces = await this.recogniser.recognise(image, this.ort);
-        const threshold = this.settings.threshold ?? DEFAULT_THRESHOLD;
+        const segment = event.box
+          ? await findSegment(recordings, event.cameraId, event.startedAt)
+          : undefined;
 
-        for (const face of faces) {
-          const match = bestMatch(face.embedding, this.store.people, threshold);
-          if (match) continue; // Already known; a stored picture adds nothing.
-          const eventId = path.basename(file.path, '.jpg');
-          const cameraId = path.basename(path.dirname(file.path));
-          await this.remember({ id: eventId, cameraId }, face.embedding, image, face);
-          this.scan.found += 1;
+        if (segment) {
+          await this.examineRecording(event, segment);
+          fromFootage += 1;
+        } else {
+          // No footage left — pruned by retention, or the event predates
+          // recording. The snapshot is all there is, and a face is only
+          // findable in it if the person was close.
+          await this.examineSnapshot(event);
         }
       } catch {
-        // One unreadable snapshot is not a reason to abandon the rest.
+        // One unreadable event is not a reason to abandon the rest.
       }
       this.scan.done += 1;
-      // Yield between images: on a Pi this is the heaviest thing running, and
+      // Yield between frames: on a Pi this is the heaviest thing running, and
       // recording matters more than filling a list quickly.
       await delay(50);
     }
 
     this.host.log.info(
-      `scan finished: ${this.scan.found} new face(s) from ${this.scan.done} snapshot(s)`,
+      `scan finished: ${this.scan.found} new face(s) from ${this.scan.done} event(s), ` +
+        `${fromFootage} of them read from the recording`,
     );
     this.scan = undefined;
+  }
+
+  /**
+   * Ask the core for its recent person events, over its own HTTP API.
+   *
+   * A plugin has no handle on the event store by design — that is what keeps
+   * plugins reloadable — so it asks the same way the dashboard does, on
+   * loopback.
+   */
+  private async fetchPersonEvents(limit: number): Promise<FaceEvent[]> {
+    if (!this.host) return [];
+    const url = `http://127.0.0.1:${this.host.config.port}/api/events?label=person&limit=${limit}`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`the core answered ${response.status}`);
+    const rows = (await response.json()) as FaceEvent[];
+    return rows.filter((row) => row && typeof row.id === 'string' && row.startedAt > 0);
   }
 
   /** Keep an unrecognised face so it can be named later. */
@@ -356,7 +476,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // Deliberately not awaited: a scan of hundreds of images takes minutes
       // on a Pi, and an HTTP request that hangs for minutes is a worse answer
       // than one that says it has started.
-      void this.scanStoredSnapshots(limit);
+      void this.scanStoredFootage(limit);
       return { body: { ok: true, started: true, limit } };
     });
 

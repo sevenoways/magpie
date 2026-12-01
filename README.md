@@ -35,8 +35,13 @@ everything in it is proven. Honest summary:
 - **Verified, but not against a camera.** Face recognition: both models run,
   faces are found in photographs at the right place, the same face under
   different light and scale scores 0.96 while two different people score 0.24,
-  and naming, matching and forgetting work against a running server. What has
-  not happened yet is a real person walking past a camera and arriving in the
+  and naming, matching and forgetting work against a running server. Faces are
+  looked for in the recording rather than only in the snapshot — a snapshot is
+  the 640-wide detection frame, so on a 5120-wide camera anyone a few metres
+  away has a face four pixels across, and a scan of 129 real snapshots found
+  nothing at all. Cutting the person out of the recorded segment at full
+  resolution is checked end to end against real files, but what has not
+  happened yet is a real person walking past a camera and arriving in the
   People tab — the parts are tested, the join is not.
 - **Implemented, not verified.** The Home Assistant MQTT bridge (no broker was
   available), HomeKit (unpaired, and it needs host networking to announce
@@ -47,10 +52,10 @@ everything in it is proven. Honest summary:
   low-latency WebRTC or HLS live view, hardware-accelerated decoding, and
   authentication of its own. See [docs/roadmap.md](docs/roadmap.md).
 
-106 unit tests pass, over the parts where being wrong is invisible: clip
+109 unit tests pass, over the parts where being wrong is invisible: clip
 boundaries and mp4 integrity, ONVIF parsing and channel grouping, the MJPEG
-splitter, face decoding and matching, path safety for the cleanup that deletes
-footage, and version comparison.
+splitter, face decoding and matching, which recorded segment covers a moment,
+path safety for the cleanup that deletes footage, and version comparison.
 
 ### Security posture
 

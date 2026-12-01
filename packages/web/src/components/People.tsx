@@ -151,12 +151,12 @@ export function People(): JSX.Element {
           <div className="filters">
             {state.scanning ? (
               <span className="hint">
-                Looking through stored snapshots: {state.scanning.done} of{' '}
+                Looking through recorded footage: {state.scanning.done} of{' '}
                 {state.scanning.total}, {state.scanning.found} found
               </span>
             ) : (
               <button className="btn" onClick={() => void scan()} disabled={busy !== undefined}>
-                Scan stored snapshots
+                Scan recorded footage
               </button>
             )}
           </div>

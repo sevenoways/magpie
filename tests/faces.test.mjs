@@ -24,6 +24,7 @@ import {
   normalise,
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
+import { chooseSegment, widen } from '../plugins/recognise-faces/dist/frames.js';
 
 /** Empty outputs for every stride, with one anchor made interesting. */
 function outputsWith(level, index, { cls, obj, bbox, kps }) {
@@ -148,4 +149,78 @@ test('similarity is a dot product of unit vectors', () => {
   // A zero vector cannot be normalised, and must not produce NaN downstream.
   assert.deepEqual(normalise([0, 0]), [0, 0]);
   assert.equal(similarity(normalise([0, 0]), normalise([1, 0])), 0);
+});
+
+/**
+ * Finding the frame a face is in.
+ *
+ * Magpie's snapshots are the detection frame — 640 pixels wide, however large
+ * the camera's picture is — so on a 5120-wide stream a person ten metres away
+ * arrives with a face four pixels across. A scan of 129 real snapshots found
+ * nothing, correctly. The recording kept the whole frame, and these are the
+ * two pieces of arithmetic that decide which frame gets looked at and which
+ * part of it: pick the wrong segment and the answer is a confident name for
+ * somebody who was there a minute earlier.
+ */
+test('the segment covering a moment is the newest closed one before it', () => {
+  // 13:00:00, 13:00:20, 13:00:40, and 13:01:00 still open.
+  const names = ['20261201-130000.mp4', '20261201-130020.mp4', '20261201-130040.mp4', '20261201-130100.mp4'];
+  const at = (h, m, s) => new Date(2026, 11, 1, h, m, s).getTime();
+
+  assert.deepEqual(chooseSegment(names, at(13, 0, 25)), { name: '20261201-130020.mp4', offset: 5 });
+  assert.deepEqual(chooseSegment(names, at(13, 0, 0)), { name: '20261201-130000.mp4', offset: 0 });
+
+  // The newest file is the one ffmpeg still has open: an mp4 with no moov atom
+  // cannot be read at all, so a moment inside it has no frame yet.
+  assert.equal(chooseSegment(names, at(13, 1, 10)), undefined);
+
+  // Before any footage, and no footage at all.
+  assert.equal(chooseSegment(names, at(12, 59, 0)), undefined);
+  assert.equal(chooseSegment([], at(13, 0, 25)), undefined);
+
+  // Non-segments in the directory are ignored rather than parsed.
+  assert.deepEqual(
+    chooseSegment([...names, 'clip.mp4', 'notes.txt'], at(13, 0, 45)),
+    { name: '20261201-130040.mp4', offset: 5 },
+  );
+});
+
+test('a moment in a recording gap has no frame', () => {
+  // Recording stopped after 13:00:20 and resumed an hour later. The moment
+  // belongs to neither file, and seeking an hour into a twenty-second segment
+  // would hand back its last frame — a different minute, possibly a different
+  // person.
+  const names = ['20261201-130000.mp4', '20261201-130020.mp4', '20261201-140000.mp4'];
+  const gap = new Date(2026, 11, 1, 13, 30, 0).getTime();
+  assert.equal(chooseSegment(names, gap), undefined);
+
+  // Just inside the segment is still fine.
+  const inside = new Date(2026, 11, 1, 13, 0, 25).getTime();
+  assert.deepEqual(chooseSegment(names, inside), { name: '20261201-130020.mp4', offset: 5 });
+});
+
+test('a person box is widened before cropping, and stays inside the frame', () => {
+  // A person's head is a small part at the top of their box, and a detector
+  // trained on centred faces does badly with one at the very edge.
+  const close = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs ${b}`);
+
+  const middle = widen({ x: 0.4, y: 0.4, width: 0.2, height: 0.2 }, 0.5);
+  close(middle.x, 0.3, 'x');
+  close(middle.y, 0.3, 'y');
+  close(middle.width, 0.4, 'width');
+  close(middle.height, 0.4, 'height');
+
+  // Against the top-left corner there is nothing outside the frame to take,
+  // so the same amount of context is taken from inside it instead.
+  const corner = widen({ x: 0, y: 0, width: 0.2, height: 0.2 }, 0.5);
+  close(corner.x, 0, 'x');
+  close(corner.y, 0, 'y');
+  close(corner.width, 0.4, 'width');
+  close(corner.height, 0.4, 'height');
+
+  // And nothing may run off the far edge, which would make ffmpeg's crop
+  // filter fail rather than clamp.
+  const edge = widen({ x: 0.9, y: 0.9, width: 0.1, height: 0.1 }, 1);
+  assert.ok(edge.x + edge.width <= 1 + 1e-9, `${edge.x} + ${edge.width}`);
+  assert.ok(edge.y + edge.height <= 1 + 1e-9);
 });

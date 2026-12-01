@@ -323,7 +323,7 @@ and data location are different facts, so the host states both.
 
 ## Testing
 
-106 unit tests cover the logic where correctness is subtle and testable without
+109 unit tests cover the logic where correctness is subtle and testable without
 hardware: polygon containment, IOU, frame reassembly across arbitrary chunk
 boundaries, motion detection including masks, tracker lifecycle and its
 negative cases, YOLO letterboxing and output decoding, NMS, segment name
