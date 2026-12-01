@@ -85,11 +85,17 @@ export function CameraCard({ camera, liveEvents, live }: Props): JSX.Element {
           <div className="camera-placeholder">
             <CameraOffIcon />
             <span>
+              {/* Never the bare status. A card showing nothing with the word
+                  "online" in the middle of it says the opposite of what the
+                  viewer can see, and that is what a phone showed when the
+                  live view could not run and no still was offered either. */}
               {camera.status === 'starting'
                 ? 'connecting to camera…'
                 : failed
                   ? 'no picture available'
-                  : (camera.message ?? camera.status)}
+                  : camera.status === 'online'
+                    ? 'waiting for a picture…'
+                    : (camera.message ?? camera.status)}
             </span>
           </div>
         )}
