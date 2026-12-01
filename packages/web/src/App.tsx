@@ -8,6 +8,11 @@ import { UpdateCheck } from './components/UpdateCheck';
 import { ConfiguredCameras } from './components/ConfiguredCameras';
 import { PreviousStorage } from './components/PreviousStorage';
 
+/** How long an open event may go without an update before the live overlay
+ *  stops believing in it. Longer than any real object lingers in frame,
+ *  shorter than anyone would stare at a stale box wondering what it is. */
+const STALE_EVENT_MS = 5 * 60_000;
+
 type Tab = 'live' | 'events' | 'zones' | 'system';
 
 const TABS: Array<{ id: Tab; label: string }> = [
@@ -41,6 +46,12 @@ export function App(): JSX.Element {
     for (const event of live.events) {
       // Only events still running belong on the live overlay.
       if (event.endedAt) continue;
+      // And an event is only still running if it is recent. A server that was
+      // stopped mid-event leaves one open in the database, and without this
+      // the dashboard draws a box for something that happened half an hour ago
+      // and calls it live — which is worse than showing nothing, because it
+      // looks exactly like a real detection.
+      if (Date.now() - event.startedAt > STALE_EVENT_MS) continue;
       const list = map.get(event.cameraId);
       if (list) list.push(event);
       else map.set(event.cameraId, [event]);

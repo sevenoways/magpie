@@ -54,7 +54,33 @@ export class EventStore {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA synchronous = NORMAL');
     this.migrate();
+    this.closeOrphanedEvents();
     this.log.info(`event store ready at ${file}`);
+  }
+
+  /**
+   * Close events that were still open when the last run stopped.
+   *
+   * An event stays open while its object is still in view, and the dashboard
+   * treats any event without an end time as happening *now* — it draws a box
+   * for it on the live view. A restart leaves those events open forever,
+   * because the pipeline that would have ended them is gone, so a detection
+   * from half an hour ago sits pinned to the picture claiming to be current.
+   *
+   * They end at the time they started: the real end is unknowable after the
+   * fact, and an understated duration is a smaller lie than an open event that
+   * never ends.
+   */
+  private closeOrphanedEvents(): void {
+    const open = this.db
+      .prepare('SELECT COUNT(*) AS n FROM events WHERE ended_at IS NULL')
+      .get() as { n: number };
+    if (!open.n) return;
+
+    this.db.exec('UPDATE events SET ended_at = started_at WHERE ended_at IS NULL');
+    this.log.info(
+      `closed ${open.n} event(s) left open by a previous run; they cannot still be happening`,
+    );
   }
 
   /** A value that should outlive a restart. Used for knowing where footage
