@@ -172,6 +172,22 @@ Home Assistant's login. The optional `8099/tcp` port is not: Magpie has no
 users or passwords of its own. Leave it closed unless you are on a network you
 trust completely.
 
+## Putting footage on a NAS
+
+Set `data_dir` to a path on the share. A network share added under **Settings
+→ System → Storage** with usage **Share** appears to this app as
+`/share/<name>`, and one added with usage **Media** as `/media/<name>`; the
+difference that matters is that only `/media` shows up in Home Assistant's own
+media browser. Magpie plays its clips either way.
+
+The database stays on local disk regardless — SQLite's locking is unreliable
+over SMB and NFS, and a database lost to a network hiccup takes every event
+and every clip reference with it, while the clips are ordinary files that
+survive almost anything.
+
+Changing `data_dir` starts a fresh database: the old events are not migrated,
+and the old footage stays where it was until you delete it.
+
 ## Storage
 
 Continuous recording fills a disk. The defaults keep three days of footage and

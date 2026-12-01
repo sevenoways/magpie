@@ -53,6 +53,10 @@ export MAGPIE_PORT=8099
 export MAGPIE_DATA_DIR="${DATA_DIR}"
 export MAGPIE_CONFIG="${CONFIG_FILE}"
 export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
+# /data is the app's own persistent volume: local disk, always present, and
+# backed up with the app. The database goes there whatever data_dir is set to,
+# so pointing footage at a NAS cannot put SQLite on a network share.
+export MAGPIE_DB_DIR=/data
 export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 

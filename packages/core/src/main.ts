@@ -100,7 +100,20 @@ async function main(): Promise<void> {
   logger.debug(`rtsp timeout flag: ${timeoutFlag ?? 'unsupported, omitting'}`);
 
   const bus = new EventBus();
-  const store = new EventStore(config.dataDir, logger);
+  // The database, which may deliberately not be beside the footage.
+  //
+  // Pointing dataDir at a network share is the normal way to give an NVR room,
+  // and it is also the one way to lose everything: SQLite's locking is not
+  // reliable over SMB or NFS, and a corrupted database loses every event and
+  // every reference to a clip, while the clips themselves are just files that
+  // survive anything. So the database can stay on local disk while the footage
+  // does not.
+  const databaseDir = process.env.MAGPIE_DB_DIR ?? config.databaseDir ?? config.dataDir;
+  if (databaseDir !== config.dataDir) {
+    await mkdir(databaseDir, { recursive: true });
+    logger.info(`database in ${databaseDir}, footage in ${config.dataDir}`);
+  }
+  const store = new EventStore(databaseDir, logger);
 
   // Mirror log lines onto the bus so the web UI can show them live.
   logger.addSink((entry) => bus.emit('log', entry));

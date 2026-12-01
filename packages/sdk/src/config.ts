@@ -75,6 +75,13 @@ export interface MagpieConfig {
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   /** Update checking. Nothing is contacted unless you press the button. */
   updates: UpdateConfig;
+  /** Where the event database lives, when it should not live in dataDir.
+   *
+   *  Footage belongs wherever there is room for it, and that is routinely a
+   *  NAS. SQLite does not belong there: its locking is unreliable over SMB and
+   *  NFS, and a database that is corrupted by a network hiccup takes every
+   *  event and clip reference with it. So the two can be separated. */
+  databaseDir?: string;
   motion: MotionConfig;
   detect: DetectConfig;
   record: RecordConfig;
