@@ -40,7 +40,9 @@ class OnvifDiscoveryPlugin implements MagpiePlugin {
       try {
         const device = await probeDevice({
           host: body.host,
-          port: body.port ?? 80,
+          // Omitted rather than defaulted: the client sends a port only when
+          // someone typed one, and otherwise the usual ones are tried.
+          ...(body.port ? { port: body.port } : {}),
           username: body.username,
           password: body.password,
         });
@@ -187,11 +189,16 @@ function redactDevice(device: OnvifDevice): OnvifDevice {
 
 /** Turn a protocol error into something worth reading. */
 function explain(message: string): string {
+  if (/no ONVIF service on/i.test(message)) {
+    return `${message}. If the device has a web page, ONVIF is probably switched off in it — ` +
+      'Reolink hides it under Settings, Network, Advanced, Port Settings, and it is off by ' +
+      'default on most of them.';
+  }
   if (/not authorized|unauthorized|401|sender not authorized/i.test(message)) {
     return 'The device rejected those credentials. Note that ONVIF often needs a separate user ' +
       'created in the camera, not the one you log into its web page with.';
   }
-  if (/ECONNREFUSED|ECONNRESET|socket hang up/i.test(message)) {
+  if (/ECONNREFUSED|ECONNRESET|socket hang up|EPROTO/i.test(message)) {
     return 'Nothing is listening on that port. ONVIF is usually on 80, but Hikvision often uses ' +
       '8000 and Dahua 80 or 8899 — check the camera\'s network settings.';
   }

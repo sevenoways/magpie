@@ -253,12 +253,30 @@ async function soap(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/soap+xml; charset=utf-8' },
-      body: envelope,
-      signal: controller.signal,
-    });
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/soap+xml; charset=utf-8' },
+        body: envelope,
+        signal: controller.signal,
+        // A redirect is never a SOAP answer. Following one lands on the
+        // device's HTTPS page and fails on its self-signed certificate, which
+        // reads as a TLS problem when the real finding is that ONVIF is not
+        // here at all.
+        redirect: 'manual',
+      });
+    } catch (err) {
+      // Node reports every transport failure as "fetch failed" and hides the
+      // reason in the cause. A refused connection and an unreachable network
+      // need completely different advice, so the code has to come through.
+      const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+      const code = cause?.code ?? cause?.message;
+      throw new Error(code ? `${code}` : (err as Error).message);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`redirected (HTTP ${response.status}); no ONVIF service on this port`);
+    }
     const text = await response.text();
     if (!response.ok) {
       // A SOAP fault carries the real reason; the HTTP status rarely does.
@@ -273,9 +291,20 @@ async function soap(
 
 export interface ProbeOptions extends OnvifCredentials {
   host: string;
+  /** Omit to try the ports these devices are actually found on. */
   port?: number;
   timeoutMs?: number;
 }
+
+/**
+ * Where ONVIF actually lives.
+ *
+ * 80 is the spec's answer and often right. Hikvision puts it on 8000, several
+ * Chinese OEM recorders on 8899, some Uniview on 2020 — and Reolink uses 8000
+ * with the service switched off by default. Asking someone to know this
+ * defeats the point of typing one address, so all of them are tried.
+ */
+const COMMON_PORTS = [80, 8000, 8899, 2020];
 
 /**
  * Ask one device what it is and what it can stream.
@@ -285,7 +314,24 @@ export interface ProbeOptions extends OnvifCredentials {
  * about the recorder's own URL scheme.
  */
 export async function probeDevice(opts: ProbeOptions): Promise<OnvifDevice> {
-  const port = opts.port ?? 80;
+  if (opts.port) return probePort({ ...opts, port: opts.port });
+
+  const errors: string[] = [];
+  for (const port of COMMON_PORTS) {
+    try {
+      return await probePort({ ...opts, port });
+    } catch (err) {
+      errors.push(`${port}: ${(err as Error).message}`);
+      // A rejected login is an answer, not a miss: the device is here and
+      // speaking ONVIF, so trying the other ports would only hide that.
+      if (/not authorized|unauthorized|401/i.test((err as Error).message)) throw err;
+    }
+  }
+  throw new Error(`no ONVIF service on ${opts.host} (tried ${errors.join(', ')})`);
+}
+
+async function probePort(opts: ProbeOptions & { port: number }): Promise<OnvifDevice> {
+  const port = opts.port;
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const creds: OnvifCredentials = { username: opts.username, password: opts.password };
   const deviceService = `http://${opts.host}:${port}/onvif/device_service`;

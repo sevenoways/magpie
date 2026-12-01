@@ -13,7 +13,7 @@ import { api, type DiscoveredDevice, type SuggestedCamera } from '../api';
  */
 export function AddCamera({ onAdded }: { onAdded: () => void }): JSX.Element {
   const [host, setHost] = useState('');
-  const [port, setPort] = useState('80');
+  const [port, setPort] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
@@ -32,7 +32,9 @@ export function AddCamera({ onAdded }: { onAdded: () => void }): JSX.Element {
     try {
       const result = await api.probeOnvif({
         host: host.trim(),
-        port: Number(port) || 80,
+        // Blank means "try the usual ports", which is the point of the
+        // feature: one address, no manual research.
+        ...(Number(port) ? { port: Number(port) } : {}),
         username: username || undefined,
         password: password || undefined,
       });
@@ -114,11 +116,11 @@ export function AddCamera({ onAdded }: { onAdded: () => void }): JSX.Element {
         />
         <input
           type="text"
-          placeholder="80"
+          placeholder="port (auto)"
           value={port}
           onChange={(e) => setPort(e.target.value)}
           aria-label="ONVIF port"
-          style={{ width: 70 }}
+          style={{ width: 96 }}
         />
         <input
           type="text"
