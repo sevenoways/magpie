@@ -112,6 +112,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # The changelog is written from the history, so the history has to
+          # be here.
+          fetch-depth: 0
 
       - name: Point the add-on at the published version
         run: |
@@ -142,7 +145,13 @@ jobs:
             fi
 
             sed -i -E "s/^version:.*/version: \"$target\"/" addon/config.yaml
-            git add addon/config.yaml
+
+            # What this version changed, taken from the commits that declared
+            # it. Home Assistant shows this in the update dialog, which is the
+            # only place anyone sees it before taking the update.
+            node scripts/changelog.mjs
+
+            git add addon/config.yaml addon/CHANGELOG.md
             git commit -m "Release $target [skip ci]
 
           Images for every architecture are in the registry, so the add-on

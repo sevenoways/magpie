@@ -35,7 +35,7 @@ const SOURCE = [
 
 /** Lifted to the top of the folder, because that is where the Supervisor and
  *  the Dockerfile's own COPY expect them. */
-const ADDON = ['config.yaml', 'build.yaml', 'Dockerfile', 'DOCS.md'];
+const ADDON = ['config.yaml', 'build.yaml', 'Dockerfile', 'DOCS.md', 'CHANGELOG.md'];
 
 const SKIP = new Set(['node_modules', 'dist', '.turbo']);
 
