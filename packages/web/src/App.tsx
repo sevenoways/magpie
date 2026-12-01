@@ -142,7 +142,9 @@ export function App(): JSX.Element {
           </>
         )}
 
-        {tab === 'events' && <EventReview events={live.events} cameras={cameras} />}
+        {tab === 'events' && (
+          <EventReview events={live.events} cameras={cameras} onDeleted={live.forget} />
+        )}
 
         {tab === 'zones' && <ZoneEditor cameras={cameras} />}
 

@@ -281,16 +281,36 @@ export class EventStore {
     return stale.length;
   }
 
-  /** Delete event rows older than the event retention window and report their
-   *  ids, so clips and snapshots can be removed alongside them. */
-  pruneEvents(retainDays: number): string[] {
+  /** Delete event rows older than the event retention window and report them
+   *  in full, so clips and snapshots can be removed alongside them.
+   *
+   *  The whole row, not just the id: the files are named by event id but they
+   *  live under the camera's directory, and the caller cannot know which
+   *  camera an expired event belonged to from an id alone. Returning ids is
+   *  how the snapshot of every expired event came to be left on disk. */
+  pruneEvents(retainDays: number): StoredEvent[] {
     const cutoff = Date.now() - retainDays * 86_400_000;
     const rows = this.db
-      .prepare('SELECT id FROM events WHERE started_at < ?')
-      .all(cutoff) as unknown as Array<{ id: string }>;
+      .prepare('SELECT * FROM events WHERE started_at < ?')
+      .all(cutoff) as unknown as EventRow[];
     if (!rows.length) return [];
     this.db.prepare('DELETE FROM events WHERE started_at < ?').run(cutoff);
-    return rows.map((r) => r.id);
+    return rows.map(rowToEvent);
+  }
+
+  /**
+   * Delete one event, returning what was deleted.
+   *
+   * The row goes first and the caller removes the files, because a row
+   * pointing at footage that is gone is a broken entry in the UI, while
+   * footage whose row is gone is merely a file nobody looks at — and the next
+   * retention sweep over the directory finds it anyway.
+   */
+  deleteEvent(id: string): StoredEvent | undefined {
+    const event = this.getEvent(id);
+    if (!event) return undefined;
+    this.db.prepare('DELETE FROM events WHERE id = ?').run(id);
+    return event;
   }
 
   stats(): { events: number; segments: number; oldestEvent?: number } {

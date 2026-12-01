@@ -222,6 +222,15 @@ export const api = {
     }
   },
 
+  /** Remove an event, and the clip and snapshot kept for it. */
+  deleteEvent: async (eventId: string): Promise<void> => {
+    const response = await fetch(apiUrl(`/api/events/${eventId}`), { method: 'DELETE' });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not delete the event: ${response.status}`);
+    }
+  },
+
   people: () => getJson<PeopleState>('/api/plugins/recognise-faces/people'),
 
   scanStoredFaces: async (limit = 200): Promise<void> => {
@@ -378,6 +387,10 @@ export interface LiveState {
   cameras: Map<string, Partial<CameraSummary>>;
   events: DetectionEvent[];
   logs: LogLine[];
+  /** Drop an event from the live list, once the server has deleted it. The
+   *  server sends nothing when an event is removed — there is no such message
+   *  — so the list would otherwise keep showing it until the page reloads. */
+  forget: (eventId: string) => void;
 }
 
 const MAX_LIVE_EVENTS = 100;
@@ -478,7 +491,11 @@ export function useLiveFeed(): LiveState {
     };
   }, []);
 
-  return { connected, cameras, events, logs };
+  const forget = useCallback((eventId: string) => {
+    setEvents((prev) => prev.filter((event) => event.id !== eventId));
+  }, []);
+
+  return { connected, cameras, events, logs, forget };
 }
 
 /** "3 minutes ago", for event timestamps. Absolute times are noise in a feed

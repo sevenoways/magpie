@@ -256,14 +256,19 @@ export class CameraManager {
     }
 
     const expired = store.pruneEvents(config.record.retainEventDays);
-    for (const eventId of expired) {
-      // Clips and snapshots are named by event id, so removal needs no lookup.
-      for (const worker of this.workers.values()) {
-        await worker.getRecorder()?.deleteClip(eventId);
-      }
-      await rm(path.join(config.dataDir, 'snapshots'), { force: true, recursive: false }).catch(
-        () => undefined,
-      );
+    for (const event of expired) {
+      // The clip belongs to the camera that recorded it, so ask that camera's
+      // recorder rather than every one of them.
+      await this.workers.get(event.cameraId)?.getRecorder()?.deleteClip(event.id);
+
+      // The snapshot by its stored path.
+      //
+      // This used to try to remove the snapshots directory itself, without
+      // recursion — which failed silently on a directory with anything in it,
+      // so every expired event left its picture behind. A month of them adds
+      // up to a directory nothing will ever clean.
+      const snapshot = event.snapshotPath ?? path.join(config.dataDir, 'snapshots', event.cameraId, `${event.id}.jpg`);
+      await rm(snapshot, { force: true }).catch(() => undefined);
     }
     if (expired.length) log.info(`retention removed ${expired.length} expired event(s)`);
   }

@@ -10,6 +10,9 @@ import {
 interface Props {
   events: DetectionEvent[];
   cameras: CameraSummary[];
+  /** Called once the server has deleted an event, so the list it came from
+   *  stops showing it. */
+  onDeleted?: (eventId: string) => void;
 }
 
 /**
@@ -20,10 +23,12 @@ interface Props {
  * flagged and watch those. The list is the primary interface; continuous
  * footage is the fallback, not the default.
  */
-export function EventReview({ events, cameras }: Props): JSX.Element {
+export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element {
   const [cameraFilter, setCameraFilter] = useState('');
   const [labelFilter, setLabelFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string>();
+  const [deleting, setDeleting] = useState<string>();
+  const [error, setError] = useState<string>();
 
   const labels = useMemo(
     () => [...new Set(events.map((e) => e.label))].sort(),
@@ -45,6 +50,20 @@ export function EventReview({ events, cameras }: Props): JSX.Element {
   const selected = filtered.find((e) => e.id === selectedId) ?? filtered[0];
 
   const cameraName = (id: string): string => cameras.find((c) => c.id === id)?.name ?? id;
+
+  const remove = async (eventId: string): Promise<void> => {
+    setDeleting(eventId);
+    setError(undefined);
+    try {
+      await api.deleteEvent(eventId);
+      onDeleted?.(eventId);
+      if (selectedId === eventId) setSelectedId(undefined);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeleting(undefined);
+    }
+  };
 
   return (
     <div className="split">
@@ -176,6 +195,22 @@ export function EventReview({ events, cameras }: Props): JSX.Element {
               <dt>Event id</dt>
               <dd style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{selected.id}</dd>
             </dl>
+
+            {error ? <div className="error">{error}</div> : null}
+
+            {/* For the entries that should not be there: a test run, a camera
+                pointed at a television, a detector that invented people. The
+                continuous recording is untouched — only this event, its clip
+                and its snapshot go. */}
+            <div className="filters" style={{ justifyContent: 'flex-end' }}>
+              <button
+                className="btn"
+                disabled={deleting === selected.id}
+                onClick={() => void remove(selected.id)}
+              >
+                {deleting === selected.id ? 'Deleting…' : 'Delete this event'}
+              </button>
+            </div>
           </>
         )}
       </section>

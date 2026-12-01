@@ -16,6 +16,7 @@ import {
   assessCleanup,
   findStrandedDataDirs,
   inspectDataDir,
+  isInsideDir,
   removeDataDir,
 } from '../packages/core/dist/cleanup.js';
 
@@ -177,4 +178,24 @@ test('stranded directories are found by shape, not by name', async () => {
 test('a missing root is not an error', async () => {
   const found = await findStrandedDataDirs({ roots: ['/not/here', '/also/not'], inUse: ['/data'] });
   assert.deepEqual(found, []);
+});
+
+
+/**
+ * Deleting an event deletes the files named in its row, and the check below is
+ * the only thing standing between a row somebody edited and an unlink outside
+ * the data directory.
+ */
+test('a file is only deletable from inside its own data directory', () => {
+  assert.equal(isInsideDir('/data/snapshots/cam/abc.jpg', '/data'), true);
+  assert.equal(isInsideDir('/data', '/data'), true);
+  // Windows, where Magpie also runs.
+  assert.equal(isInsideDir(String.raw`D:\magpie\clips\x.mp4`, 'D:/magpie'), true);
+
+  // A sibling directory whose name merely starts the same way.
+  assert.equal(isInsideDir('/database/secrets', '/data'), false);
+  // Climbing out, however it is spelled.
+  assert.equal(isInsideDir('/data/../etc/passwd', '/data'), false);
+  assert.equal(isInsideDir('/etc/passwd', '/data'), false);
+  assert.equal(isInsideDir('/', '/data'), false);
 });

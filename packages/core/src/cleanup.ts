@@ -110,6 +110,19 @@ function isInside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(`${parent}/`);
 }
 
+/**
+ * Is this file somewhere under that directory?
+ *
+ * Used before deleting a file whose path came out of the database. The paths
+ * in there were written by Magpie itself, so this should never refuse
+ * anything — which is the point: a database that has been edited, moved
+ * between machines, or filled in by some future bug should not be able to
+ * talk the server into deleting a file outside its own data directory.
+ */
+export function isInsideDir(child: string, parent: string): boolean {
+  return isInside(normalise(child), normalise(parent));
+}
+
 /** One spelling for a path, whichever platform and whichever separators it
  *  arrived with, so two names for one directory compare equal. */
 function normalise(value: string): string {

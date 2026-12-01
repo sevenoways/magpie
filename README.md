@@ -52,10 +52,11 @@ everything in it is proven. Honest summary:
   low-latency WebRTC or HLS live view, hardware-accelerated decoding, and
   authentication of its own. See [docs/roadmap.md](docs/roadmap.md).
 
-109 unit tests pass, over the parts where being wrong is invisible: clip
+112 unit tests pass, over the parts where being wrong is invisible: clip
 boundaries and mp4 integrity, ONVIF parsing and channel grouping, the MJPEG
 splitter, face decoding and matching, which recorded segment covers a moment,
-path safety for the cleanup that deletes footage, and version comparison.
+what event deletion removes, path safety for the cleanup and for the files
+deletion unlinks, and version comparison.
 
 ### Security posture
 

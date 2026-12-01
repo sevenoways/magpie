@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
-import { stat, readFile } from 'node:fs/promises';
+import { rm, stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Logger, MagpieConfig, MagpieEventName } from '@magpie/sdk';
@@ -14,13 +14,14 @@ import {
   assessCleanup,
   findStrandedDataDirs,
   inspectDataDir,
+  isInsideDir,
   removeDataDir,
 } from './cleanup.js';
 
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -220,6 +221,9 @@ export class ApiServer {
     }
     if ((match = /^\/api\/events\/([^/]+)\/snapshot\.jpg$/.exec(route))) {
       return this.getEventMedia(match[1]!, 'snapshot', req, res);
+    }
+    if ((match = /^\/api\/events\/([^/]+)$/.exec(route)) && req.method === 'DELETE') {
+      return this.deleteEvent(match[1]!, res);
     }
     if ((match = /^\/api\/events\/([^/]+)$/.exec(route))) {
       const event = this.opts.store.getEvent(match[1]!);
@@ -475,6 +479,50 @@ export class ApiServer {
    * is sent.
    */
   /** Take a camera out of the configuration. Its footage stays where it is. */
+  /**
+   * Remove one event and the footage kept for it alone.
+   *
+   * For the entries that should never have been there: the detector that was
+   * briefly enabled and invented people, a test run, a camera pointed at a
+   * television. Retention eventually takes them, but "eventually" is a month
+   * of a list with somebody's imagination in it.
+   *
+   * The clip and the snapshot go too. They exist because this event existed,
+   * and keeping a clip of nothing after deleting its reason is just a file
+   * nobody will ever find. The continuous recording is untouched: that is the
+   * footage, and the event was only ever a bookmark into it.
+   */
+  private async deleteEvent(eventId: string, res: http.ServerResponse): Promise<void> {
+    const event = this.opts.store.deleteEvent(eventId);
+    if (!event) {
+      sendJson(res, 404, { error: 'no such event' });
+      return;
+    }
+
+    const removed: string[] = [];
+    for (const file of [event.clipPath, event.snapshotPath]) {
+      if (!file) continue;
+      // The paths came out of our own database, so this should always pass.
+      // It is here for the day it does not.
+      if (!isInsideDir(file, this.opts.config.dataDir)) {
+        this.opts.log.warn(`refusing to delete ${file}: it is outside ${this.opts.config.dataDir}`);
+        continue;
+      }
+      try {
+        await rm(file, { force: true });
+        removed.push(path.basename(file));
+      } catch (err) {
+        this.opts.log.warn(`could not delete ${file}: ${(err as Error).message}`);
+      }
+    }
+
+    this.opts.log.info(
+      `event ${eventId} deleted (${event.label} on ${event.cameraId})` +
+        (removed.length ? `, with ${removed.join(' and ')}` : ''),
+    );
+    sendJson(res, 200, { ok: true, id: eventId, removedFiles: removed });
+  }
+
   private async deleteCamera(cameraId: string, res: http.ServerResponse): Promise<void> {
     try {
       const result = await removeCamera(this.opts.configFile, cameraId);
