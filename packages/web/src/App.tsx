@@ -7,18 +7,20 @@ import { AddCamera } from './components/AddCamera';
 import { UpdateCheck } from './components/UpdateCheck';
 import { ConfiguredCameras } from './components/ConfiguredCameras';
 import { PreviousStorage } from './components/PreviousStorage';
+import { People } from './components/People';
 
 /** How long an open event may go without an update before the live overlay
  *  stops believing in it. Longer than any real object lingers in frame,
  *  shorter than anyone would stare at a stale box wondering what it is. */
 const STALE_EVENT_MS = 5 * 60_000;
 
-type Tab = 'live' | 'events' | 'zones' | 'system';
+type Tab = 'live' | 'events' | 'zones' | 'people' | 'system';
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'live', label: 'Live' },
   { id: 'events', label: 'Events' },
   { id: 'zones', label: 'Zones' },
+  { id: 'people', label: 'People' },
   { id: 'system', label: 'System' },
 ];
 
@@ -143,6 +145,8 @@ export function App(): JSX.Element {
         {tab === 'events' && <EventReview events={live.events} cameras={cameras} />}
 
         {tab === 'zones' && <ZoneEditor cameras={cameras} />}
+
+        {tab === 'people' && <People />}
 
         {tab === 'system' && (
           <div className="stack">

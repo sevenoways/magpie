@@ -224,6 +224,21 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       },
     }));
 
+    // The crop itself, so the dashboard can show who it is asking about.
+    // Named faces keep no image: once a face has a name, the numbers are
+    // what matching uses, and a stored photograph of someone is a heavier
+    // thing to keep than the vector derived from it.
+    host.route('GET', '/face', async (req) => {
+      const id = req.query.id;
+      const face = this.store.unknown.find((f) => f.id === id);
+      if (!face) return { status: 404, body: { error: 'no such face' } };
+      try {
+        return { contentType: 'image/jpeg', body: await readFile(face.image) };
+      } catch {
+        return { status: 404, body: { error: 'the crop is no longer on disk' } };
+      }
+    });
+
     // Name one of the waiting faces, creating the person if they are new.
     host.route('POST', '/name', async (req) => {
       const body = (req.body ?? {}) as { faceId?: string; name?: string; personId?: string };

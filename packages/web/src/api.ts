@@ -47,6 +47,30 @@ export interface DetectionEvent {
   hasSnapshot: boolean;
 }
 
+export interface KnownPerson {
+  id: string;
+  name: string;
+  /** How many faces of them are remembered. */
+  examples: number;
+  createdAt: number;
+}
+
+export interface WaitingFace {
+  id: string;
+  cameraId: string;
+  eventId: string;
+  at: number;
+}
+
+export interface PeopleState {
+  /** False until the plugin is switched on in config. */
+  enabled: boolean;
+  /** True once both models are loaded. */
+  ready: boolean;
+  people: KnownPerson[];
+  unknown: WaitingFace[];
+}
+
 export interface PreviousStorage {
   present: boolean;
   path: string;
@@ -193,6 +217,32 @@ export const api = {
     if (!response.ok) {
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error ?? `could not remove camera: ${response.status}`);
+    }
+  },
+
+  people: () => getJson<PeopleState>('/api/plugins/recognise-faces/people'),
+
+  nameFace: async (body: { faceId: string; name?: string; personId?: string }): Promise<void> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/name'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not name that face: ${response.status}`);
+    }
+  },
+
+  forgetFace: async (body: { faceId?: string; personId?: string }): Promise<void> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/forget'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not forget that: ${response.status}`);
     }
   },
 

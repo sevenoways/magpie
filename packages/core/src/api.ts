@@ -20,7 +20,7 @@ import {
 /** The running version, reported by /api/status and compared against the
  *  published one. Kept beside the server that serves it so there is one
  *  literal to bump rather than several that can disagree. */
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -699,7 +699,17 @@ export class ApiServer {
       body,
     });
     const status = result.status ?? 200;
-    if (result.contentType && typeof result.body !== 'object') {
+    if (Buffer.isBuffer(result.body)) {
+      // Binary, written as it is. A Buffer is an object, so without this it
+      // fell through to JSON and arrived as a few thousand numbered bytes —
+      // which is how a plugin serving an image discovers it cannot.
+      res.writeHead(status, {
+        'content-type': result.contentType ?? 'application/octet-stream',
+        'content-length': result.body.length,
+        'cache-control': 'no-store',
+      });
+      res.end(result.body);
+    } else if (result.contentType && typeof result.body !== 'object') {
       res.writeHead(status, { 'content-type': result.contentType });
       res.end(String(result.body));
     } else {
