@@ -100,7 +100,8 @@ export function App(): JSX.Element {
               <div className="panel">
                 <div className="empty">
                   <strong>No cameras yet</strong>
-                  Add one to <code>config/config.yaml</code> and restart.
+                  Add one to <code>{status?.configFile ?? 'config/config.yaml'}</code> and
+                  restart.
                 </div>
               </div>
             ) : (

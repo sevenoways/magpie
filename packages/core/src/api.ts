@@ -189,8 +189,12 @@ export class ApiServer {
     const { cameras, store, plugins } = this.opts;
     sendJson(res, 200, {
       ok: true,
-      version: '0.1.0',
+      version: '0.1.1',
       uptimeSeconds: Math.round(process.uptime()),
+      // The path, so the UI can tell you where to add a camera instead of
+      // guessing. Under Home Assistant it is nowhere near the repository
+      // layout the dashboard used to name.
+      configFile: this.opts.configFile,
       cameras: cameras.getStatuses(),
       plugins: plugins.pluginIds(),
       devices: plugins.allDevices(),

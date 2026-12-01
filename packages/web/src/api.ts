@@ -56,6 +56,9 @@ export interface StatusResponse {
   ok: boolean;
   version: string;
   uptimeSeconds: number;
+  /** Absolute path of the config file in use. Optional because an older
+   *  server will not send it. */
+  configFile?: string;
   cameras: CameraSummary[];
   plugins: string[];
   devices: Array<{ id: string; name: string; interfaces: string[]; pluginId?: string }>;
