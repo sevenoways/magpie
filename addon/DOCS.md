@@ -74,8 +74,12 @@ TypeScript, builds the web UI and downloads the detector weights.
 
 Magpie writes a starter configuration to `/addon_config/config.yaml` inside
 the container and tells you so in the log. On your Home Assistant machine that
-is `/addon_configs/local_magpie/config.yaml` — the **File editor** add-on and
-the `addon_configs` Samba share both reach it. Add your cameras and restart:
+is under `/addon_configs/`, in a folder named for the installation: installed
+from this repository it is `<hash>_magpie`, where the hash identifies the
+repository, and `local_magpie` only if you installed the packed folder
+yourself. Look in `/addon_configs/` rather than typing the name — the **File
+editor** add-on and the `addon_configs` Samba share both reach it. Add your
+cameras and restart:
 
 ```yaml
 cameras:
@@ -85,7 +89,8 @@ cameras:
       main: rtsp://192.168.1.50:554/stream1
 ```
 
-Put the passwords in `/addon_config/config.local.yaml` rather than in
+Put the passwords in `config.local.yaml`, beside it in that same folder
+(`/addon_config/config.local.yaml` as the container sees it), rather than in
 `config.yaml`: the two are merged, cameras matched by `id`, and keeping them
 apart means you can back up or share your real configuration without leaking
 credentials.
@@ -111,8 +116,7 @@ polygon or a per-camera override.
 ## Home Assistant entities
 
 If the Mosquitto broker add-on is running, Magpie finds it through the
-Supervisor and writes its credentials into `/addon_config/config.local.yaml` on
-first start. You get a motion sensor and a detection sensor per camera by
+Supervisor and writes its credentials into `config.local.yaml` on first start. You get a motion sensor and a detection sensor per camera by
 discovery, with no YAML in Home Assistant itself.
 
 It writes that file only once. After that it is yours, so if you move brokers,

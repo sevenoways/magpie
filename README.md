@@ -214,9 +214,9 @@ the source beside it in this repository. That is what the packer exists for, and
 why installing from a repository URL needs a published image.
 
 Two settings come from the add-on options — where footage goes and how loud the
-log is — and everything else stays in `config.yaml`, at
-`/addon_configs/local_magpie/config.yaml` on the host. An options schema cannot
-express a zone polygon.
+log is — and everything else stays in `config.yaml`, in this app's own folder
+under `/addon_configs/` on the host. An options schema cannot express a zone
+polygon.
 
 Running Home Assistant Container or Core instead? There is no Supervisor and so
 no add-on store. Build the same image by hand and point it at your broker:
