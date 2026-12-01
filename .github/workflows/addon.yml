@@ -18,6 +18,13 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# One release at a time. Two runs racing to move main is how the first attempt
+# at this failed, and cancel-in-progress would be worse: a half-finished
+# release is exactly what this job exists to prevent.
+concurrency:
+  group: addon-release
+  cancel-in-progress: false
+
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -108,18 +115,45 @@ jobs:
 
       - name: Point the add-on at the published version
         run: |
-          current=$(grep -E '^version:' addon/config.yaml | sed -E 's/^version:[[:space:]]*"?([^"]+)"?/\1/')
           target="${{ needs.version.outputs.version }}"
-          if [ "$current" = "$target" ]; then
-            echo "addon/config.yaml already at $target"
-            exit 0
-          fi
-          sed -i -E "s/^version:.*/version: \"$target\"/" addon/config.yaml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add addon/config.yaml
-          git commit -m "Release $target [skip ci]
+
+          # Up to three attempts, each starting from whatever main is now.
+          # A build takes minutes, and main moves during it — the first version
+          # of this job pushed from the commit it was built at and was rejected
+          # as a non-fast-forward.
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git switch -C main origin/main
+
+            current=$(grep -E '^version:' addon/config.yaml | sed -E 's/^version:[[:space:]]*"?([^"]+)"?/\1/')
+            if [ "$current" = "$target" ]; then
+              echo "addon/config.yaml is already at $target"
+              exit 0
+            fi
+
+            # Never move the manifest backwards. A slow arm64 build finishing
+            # after a newer release would otherwise offer everyone a downgrade.
+            newest=$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -1)
+            if [ "$newest" != "$target" ]; then
+              echo "main is already at $current, which is newer than $target; leaving it alone"
+              exit 0
+            fi
+
+            sed -i -E "s/^version:.*/version: \"$target\"/" addon/config.yaml
+            git add addon/config.yaml
+            git commit -m "Release $target [skip ci]
 
           Images for every architecture are in the registry, so the add-on
           manifest can now offer this version."
-          git push
+
+            if git push origin main; then
+              echo "released $target"
+              exit 0
+            fi
+            echo "main moved while pushing; retrying ($attempt)"
+          done
+
+          echo "could not advance the manifest to $target after three attempts" >&2
+          exit 1
