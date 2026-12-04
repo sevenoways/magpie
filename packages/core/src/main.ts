@@ -9,6 +9,7 @@ import { EventStore } from './store.js';
 import { PluginManager } from './plugins.js';
 import { CameraManager } from './manager.js';
 import { ApiServer } from './api.js';
+import { startMemoryWatch } from './memory.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** Repository root, from packages/core/dist. */
@@ -198,6 +199,10 @@ async function main(): Promise<void> {
     `magpie ready — ${config.cameras.length} camera(s), ${plugins.pluginIds().length} plugin(s)`,
   );
 
+  // Says where memory stands while Magpie can still say anything. An
+  // out-of-memory kill arrives as SIGKILL and leaves no trace in this log.
+  const stopMemoryWatch = startMemoryWatch({ log: logger });
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
@@ -205,6 +210,7 @@ async function main(): Promise<void> {
     logger.info(`${signal} received, shutting down`);
     // Order matters: stop producing before stopping consumers, and close the
     // database last so final event writes land.
+    stopMemoryWatch();
     await cameras.stopAll();
     await plugins.unloadAll();
     await api.stop();

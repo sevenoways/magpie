@@ -61,6 +61,18 @@ export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
 
-bashio::log.info "Starting Magpie (data in ${DATA_DIR}, config ${CONFIG_FILE})"
 cd /app
-exec node --enable-source-maps packages/core/dist/main.js
+
+# Give V8 a budget, because by default it takes its cue from the size of the
+# machine and ignores everything else running on it.
+#
+# On a 4 GB Raspberry Pi, Node will let the old space grow towards 2 GB before
+# it collects seriously. The detection pipeline produces megabytes of
+# short-lived tensors a second, so it did exactly that: resident memory reached
+# 1.9 GB, the kernel's out-of-memory killer chose the biggest process on the
+# box, and the Supervisor restarted Magpie. The add-on log said only "Killed".
+# Told how much it may use, V8 collects within it and the figure stays flat.
+HEAP_MB="$(node /app/scripts/heap-budget.mjs 2>/dev/null || echo 384)"
+
+bashio::log.info "Starting Magpie (data in ${DATA_DIR}, config ${CONFIG_FILE}, heap ${HEAP_MB}MB)"
+exec node --enable-source-maps --max-old-space-size="${HEAP_MB}" packages/core/dist/main.js

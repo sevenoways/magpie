@@ -49,6 +49,10 @@ interface OrtModule {
 
 const DEFAULT_INPUT_SIZE = 640;
 
+/** How many input tensors to keep for reuse. One per camera running inference
+ *  at the same moment; beyond a handful the memory saved is memory held. */
+const MAX_SPARE_TENSORS = 4;
+
 /** Optional peer dependency, imported through a variable so the type checker
  *  does not require it to be present. */
 const ONNX_RUNTIME_PACKAGE = 'onnxruntime-node';
@@ -85,6 +89,16 @@ class OnnxDetector implements ObjectDetector {
   /** Set once we know initialisation cannot succeed, so we stop retrying and
    *  stop logging the same complaint on every frame. */
   private failed?: string;
+  /**
+   * Input tensors not currently in flight.
+   *
+   * One detector serves every camera, and each camera runs its own inference,
+   * so a single reusable buffer would be overwritten mid-run by the other
+   * camera. A pool is the smallest thing that is still correct: it holds as
+   * many buffers as there are concurrent inferences, which is the number of
+   * cameras, and never more.
+   */
+  private spare: Float32Array[] = [];
 
   constructor(
     private readonly settings: OnnxSettings,
@@ -173,10 +187,25 @@ class OnnxDetector implements ObjectDetector {
     const session = this.session!;
     const ort = this.ort!;
 
-    const prepared = letterbox(input.rgb, input.width, input.height, this.inputSize);
+    const prepared = letterbox(
+      input.rgb,
+      input.width,
+      input.height,
+      this.inputSize,
+      this.spare.pop(),
+    );
     const tensor = new ort.Tensor('float32', prepared.data, [1, 3, this.inputSize, this.inputSize]);
 
-    const outputs = await session.run({ [this.inputName]: tensor });
+    let outputs: Record<string, OrtTensor>;
+    try {
+      outputs = await session.run({ [this.inputName]: tensor });
+    } finally {
+      // Back in the pool only once the runtime has finished reading it. The
+      // decoder below wants the scale and padding, not the pixels, so the
+      // buffer is free from here.
+      if (this.spare.length < MAX_SPARE_TENSORS) this.spare.push(prepared.data);
+    }
+
     const first = session.outputNames[0];
     const output = first ? outputs[first] : undefined;
     if (!output) {

@@ -25,6 +25,12 @@ export function letterbox(
   srcWidth: number,
   srcHeight: number,
   size: number,
+  /** Scratch space to write into, from the caller's pool. Every frame needs a
+   *  tensor of exactly the same shape, and allocating a fresh 4.9 MB of it
+   *  several times a second is how a 4 GB machine ends up with a 1.9 GB Magpie
+   *  and an out-of-memory kill. Reused buffers are refilled completely, so
+   *  nothing of the previous frame survives. */
+  into?: Float32Array,
 ): LetterboxResult {
   const scale = Math.min(size / srcWidth, size / srcHeight);
   const newWidth = Math.round(srcWidth * scale);
@@ -33,7 +39,8 @@ export function letterbox(
   const padY = Math.floor((size - newHeight) / 2);
 
   // CHW layout: all red, then all green, then all blue.
-  const data = new Float32Array(3 * size * size);
+  const needed = 3 * size * size;
+  const data = into?.length === needed ? into : new Float32Array(needed);
   const plane = size * size;
   // Neutral grey for the padding. Black would read as a hard edge the model
   // can latch onto.
