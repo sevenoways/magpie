@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.6.0
+
+- Show the face at a size somebody could name
+
 ## 1.5.0
 
 - Throw away the recordings that can never be played
