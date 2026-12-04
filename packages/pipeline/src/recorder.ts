@@ -64,7 +64,10 @@ export class Recorder {
   private readonly segmentDir: string;
   private readonly clipDir: string;
   private seen = new Set<string>();
-  /** Per-segment verdict from mp4IsComplete. A closed segment never changes,
+  /** Unreadable segments removed since the last report, so one line can say
+   *  it instead of one line per file. */
+  private discarded = 0;
+  /** Per-segment verdict from inspectMp4. A closed segment never changes,
    *  so one check per file is enough for the life of the process. */
   private usable = new Map<string, boolean>();
   private scanTimer?: NodeJS.Timeout;
@@ -85,6 +88,12 @@ export class Recorder {
     // Pre-seed the seen set so existing files from a previous run do not all
     // fire as "new segment" events on startup.
     for (const seg of await this.listSegments()) this.seen.add(seg.path);
+
+    // Clear out what earlier crashes left behind. Deliberately not awaited:
+    // it reads the header of every segment it looks at, and on a NAS holding
+    // three days of footage that is tens of thousands of files. Recording
+    // must start now, not after a housekeeping pass.
+    void this.sweepUnreadable();
 
     const args = recordStreamArgs({
       url: this.opts.url,
@@ -133,9 +142,66 @@ export class Recorder {
         if (!(await this.isUsable(seg))) continue;
         this.opts.onSegment?.(seg);
       }
+      this.reportDiscarded();
     } catch (err) {
       this.opts.log.debug(`[rec:${this.opts.cameraId}] scan failed: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Say what was thrown away, once, and only when there was something.
+   *
+   * The first scan after a crash finds every unfinished segment at once. Said
+   * one file at a time that is several hundred identical warnings in the space
+   * of a second, which is how a real problem becomes something people scroll
+   * past.
+   */
+  private reportDiscarded(): void {
+    if (!this.discarded) return;
+    this.opts.log.info(
+      `[rec:${this.opts.cameraId}] removed ${this.discarded} unfinished segment(s): ` +
+        'ffmpeg was killed partway through writing them, so they have no moov atom ' +
+        'and can never be played',
+    );
+    this.discarded = 0;
+  }
+
+  /**
+   * Remove segments earlier crashes left half-written.
+   *
+   * The periodic scan cannot do this: `start` pre-seeds every existing file
+   * into `seen` so a restart does not re-announce the whole archive as new
+   * footage, which also means the scan never looks at any of them again. So
+   * the backlog needs asking for explicitly, once per start.
+   *
+   * Bounded by time rather than by a file count, because what makes this
+   * expensive is not how many files there are but how slow the disk is, and a
+   * budget in milliseconds is the only one that means the same thing on a NVMe
+   * and on a NAS over wifi. Whatever it does not reach this time it reaches on
+   * the next start, and retention is still removing old footage underneath it
+   * either way.
+   */
+  async sweepUnreadable(budgetMs = SWEEP_BUDGET_MS): Promise<number> {
+    const deadline = Date.now() + budgetMs;
+    let checked = 0;
+    try {
+      for (const seg of await this.listSegments()) {
+        // Never the one ffmpeg has open, and never one already judged.
+        if (!seg.finalised || this.usable.has(seg.path)) continue;
+        if (Date.now() > deadline) {
+          this.opts.log.debug(
+            `[rec:${this.opts.cameraId}] segment sweep ran out of time after ${checked} file(s)`,
+          );
+          break;
+        }
+        await this.isUsable(seg);
+        checked++;
+      }
+    } catch (err) {
+      this.opts.log.debug(`[rec:${this.opts.cameraId}] sweep failed: ${(err as Error).message}`);
+    }
+    this.reportDiscarded();
+    return checked;
   }
 
   /** Every segment on disk for this camera, oldest first. */
@@ -291,10 +357,11 @@ export class Recorder {
     }
     if (segments.length < covering.length) {
       this.opts.log.warn(
-        `[rec:${this.opts.cameraId}] event ${opts.eventId}: skipped ` +
-          `${covering.length - segments.length} segment(s) ffmpeg never finished writing; ` +
-          'the clip will be short by that much',
+        `[rec:${this.opts.cameraId}] event ${opts.eventId}: ` +
+          `${covering.length - segments.length} of its segment(s) were never finished by ` +
+          'ffmpeg and cannot be read; the clip will be short by that much',
       );
+      this.reportDiscarded();
     }
     if (!segments.length) {
       // Distinguish the two reasons, because they call for different actions:
@@ -389,19 +456,61 @@ export class Recorder {
     return output;
   }
 
-  /** Whether a closed segment can actually be read, remembered per file. */
+  /**
+   * Whether a closed segment can actually be read — and if not, remove it.
+   *
+   * A segment with no moov atom is not footage. Nothing can play it: not the
+   * media browser, not ffmpeg, not VLC, and it will never grow the atom it is
+   * missing, because the muxer writes moov last and the process that would
+   * have written it is gone. Every unclean stop leaves one, and this
+   * installation had accumulated several hundred — each one re-read and
+   * complained about at every start, filling a minute of the log with
+   * identical warnings and holding disk that retention was keeping for it.
+   *
+   * So they go. The conditions are narrow, because this deletes somebody's
+   * recordings: the file must be a segment Magpie itself named, in this
+   * camera's own directory, already closed by ffmpeg, and condemned by
+   * actually reading its box chain rather than by failing to read it at all.
+   */
   private async isUsable(seg: Segment): Promise<boolean> {
     const cached = this.usable.get(seg.path);
     if (cached !== undefined) return cached;
-    const ok = await mp4IsComplete(seg.path);
-    this.usable.set(seg.path, ok);
-    if (!ok) {
-      this.opts.log.warn(
-        `[rec:${this.opts.cameraId}] ${path.basename(seg.path)} has no moov atom and cannot be ` +
-          'read; ffmpeg was killed while writing it',
-      );
+
+    const verdict = await inspectMp4(seg.path);
+    if (verdict === 'complete') {
+      this.usable.set(seg.path, true);
+      return true;
     }
-    return ok;
+    if (verdict === 'unknown') {
+      // Storage said no. Not a verdict on the file, and emphatically not a
+      // reason to delete it — nothing is cached either, so it is asked again
+      // once the disk is answering.
+      this.opts.log.debug(
+        `[rec:${this.opts.cameraId}] could not read ${path.basename(seg.path)}; leaving it alone`,
+      );
+      return false;
+    }
+
+    // The open segment is legitimately incomplete and must never be touched.
+    // Both callers filter on this already; it is repeated here because the
+    // cost of the filter being removed one day is deleting live footage.
+    if (!seg.finalised) {
+      this.usable.set(seg.path, false);
+      return false;
+    }
+
+    try {
+      await unlink(seg.path);
+      this.discarded++;
+      this.seen.delete(seg.path);
+    } catch (err) {
+      this.opts.log.debug(
+        `[rec:${this.opts.cameraId}] could not remove ${path.basename(seg.path)}: ` +
+          `${(err as Error).message}`,
+      );
+      this.usable.set(seg.path, false);
+    }
+    return false;
   }
 
   async deleteClip(eventId: string): Promise<void> {
@@ -416,6 +525,10 @@ export class Recorder {
 /** A clip shorter than this is not footage of anything, whatever the box
  *  structure says. One frame is what you get when the window starts near the
  *  end of the last finalised segment and the rest is still being written. */
+/** How long the startup sweep for unfinished segments may spend reading the
+ *  disk before it leaves the rest for next time. */
+const SWEEP_BUDGET_MS = 30_000;
+
 const MIN_CLIP_SECONDS = 1;
 
 /** How often to re-check whether the segment holding an event's tail has been
@@ -555,41 +668,60 @@ export async function mp4DurationSeconds(file: string): Promise<number | null> {
  * Walks the top-level boxes by seeking rather than buffering, because moov is
  * at the end of a segment ffmpeg wrote without faststart, so there is no
  * prefix of the file that settles the question.
+ *
+ * Three answers, not two, because one caller deletes what this condemns.
+ * "I read the file and it is cut off" and "I could not read the file" look
+ * identical from a boolean, and they are opposites: footage on a NAS that has
+ * gone away reads exactly like footage ffmpeg never finished. Only a verdict
+ * reached by actually reading the box chain is allowed to be acted on.
  */
-export async function mp4IsComplete(file: string): Promise<boolean> {
+export type Mp4Verdict = 'complete' | 'truncated' | 'unknown';
+
+export async function inspectMp4(file: string): Promise<Mp4Verdict> {
   let handle;
   try {
     handle = await open(file, 'r');
+  } catch {
+    // Could not even open it. Says nothing about the file: a NAS that
+    // unmounted answers exactly this way for footage that is perfectly fine.
+    return 'unknown';
+  }
+  try {
     const { size: fileSize } = await handle.stat();
     const header = Buffer.alloc(16);
     let offset = 0;
     let sawMoov = false;
     while (offset + 8 <= fileSize) {
       const { bytesRead } = await handle.read(header, 0, 16, offset);
-      if (bytesRead < 8) return false;
+      if (bytesRead < 8) return 'truncated';
       const type = header.toString('latin1', 4, 8);
       if (type === 'moov') sawMoov = true;
       let boxSize = header.readUInt32BE(0);
       if (boxSize === 1) {
         // A 32-bit size of 1 means the real size is the 64-bit field that
         // follows the type.
-        if (bytesRead < 16) return false;
+        if (bytesRead < 16) return 'truncated';
         boxSize = Number(header.readBigUInt64BE(8));
       } else if (boxSize === 0) {
         // Legal only for the last box, and means "to the end of the file".
-        return sawMoov;
+        return sawMoov ? 'complete' : 'truncated';
       }
-      if (boxSize < 8) return false;
+      if (boxSize < 8) return 'truncated';
       offset += boxSize;
     }
     // Landing exactly on the end means no box claimed more bytes than exist,
     // which is what being cut off mid-write looks like.
-    return sawMoov && offset === fileSize;
+    return sawMoov && offset === fileSize ? 'complete' : 'truncated';
   } catch {
-    return false;
+    // A read that failed partway is a storage problem, not a verdict.
+    return 'unknown';
   } finally {
     await handle?.close();
   }
+}
+
+export async function mp4IsComplete(file: string): Promise<boolean> {
+  return (await inspectMp4(file)) === 'complete';
 }
 
 /**
