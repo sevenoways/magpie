@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.5.0
+
+- Throw away the recordings that can never be played
+
 ## 1.4.0
 
 - Stop running the Raspberry Pi out of memory
