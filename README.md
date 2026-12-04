@@ -128,6 +128,12 @@ address, but multicast does not cross a container network bridge: inside the
 Home Assistant app it usually finds nothing even when cameras are there. Typing
 the address always works.
 
+A camera or NVR on a different subnet from Home Assistant will record perfectly
+well, but every frame then crosses a router, and the cameras go dark together
+the day that routing changes. [docs/moving-the-nvr.md](docs/moving-the-nvr.md)
+walks through moving one onto the same network, and what to check if you would
+rather leave it where it is.
+
 ONVIF often needs its own account on the camera rather than the one you use for
 the web page, and a camera whose clock has drifted will reject the credentials
 (Magpie reads the device's own clock first to avoid that).
