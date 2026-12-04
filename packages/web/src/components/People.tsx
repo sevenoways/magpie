@@ -14,6 +14,15 @@ export function People(): JSX.Element {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const [names, setNames] = useState<Record<string, string>>({});
+  /**
+   * Which face is open at full size.
+   *
+   * Naming somebody is a decision about a person, and it was being asked from
+   * a sixty-four-pixel square — at which size a neighbour, a delivery driver
+   * and a stranger all look alike. The pictures to answer it properly were
+   * always there; the screen just never showed them.
+   */
+  const [open, setOpen] = useState<string>();
 
   const reload = useCallback(async () => {
     try {
@@ -170,14 +179,35 @@ export function People(): JSX.Element {
         ) : (
           <div className="events">
             {state.unknown.map((face) => (
-              <div key={face.id} className="event" style={{ alignItems: 'center', gap: 12 }}>
-                <img
-                  src={apiUrl(`/api/plugins/recognise-faces/face?id=${face.id}`)}
-                  alt="Unrecognised face"
-                  width={64}
-                  height={64}
-                  style={{ borderRadius: 6, objectFit: 'cover', background: 'var(--bg-sunken)' }}
-                />
+              <div key={face.id} className="event" style={{ alignItems: 'flex-start', gap: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => setOpen(open === face.id ? undefined : face.id)}
+                  title={open === face.id ? 'Show less' : 'See this person properly'}
+                  aria-expanded={open === face.id}
+                  style={{
+                    padding: 0,
+                    border: 0,
+                    background: 'none',
+                    cursor: 'pointer',
+                    lineHeight: 0,
+                  }}
+                >
+                  <img
+                    src={apiUrl(`/api/plugins/recognise-faces/face?id=${face.id}`)}
+                    alt="Unrecognised face"
+                    width={112}
+                    height={112}
+                    style={{
+                      borderRadius: 6,
+                      // contain, not cover: a crop that is not quite square
+                      // gets letterboxed rather than having someone's chin
+                      // sliced off to fill a box.
+                      objectFit: 'contain',
+                      background: 'var(--bg-sunken)',
+                    }}
+                  />
+                </button>
                 <div style={{ flex: 1 }}>
                   <div className="event-sub">
                     {face.cameraId} · {relativeTime(face.at)}
@@ -229,6 +259,55 @@ export function People(): JSX.Element {
                       Delete
                     </button>
                   </div>
+
+                  {open === face.id && (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        display: 'flex',
+                        gap: 12,
+                        alignItems: 'flex-start',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      {/* The whole person, which is what actually answers
+                          "who is this": build, clothes, where they are
+                          standing. Shown first and largest for that reason. */}
+                      {face.hasScene !== false && (
+                        <img
+                          src={apiUrl(
+                            `/api/plugins/recognise-faces/face?id=${face.id}&view=scene`,
+                          )}
+                          alt="The person this face was found in"
+                          // Faces queued before the wider picture was kept
+                          // have none. Rather than show a broken image, the
+                          // row quietly falls back to the face alone.
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          style={{
+                            maxWidth: 'min(100%, 420px)',
+                            borderRadius: 6,
+                            background: 'var(--bg-sunken)',
+                          }}
+                        />
+                      )}
+                      <img
+                        src={apiUrl(`/api/plugins/recognise-faces/face?id=${face.id}`)}
+                        alt="Unrecognised face, full size"
+                        style={{
+                          maxWidth: 'min(100%, 240px)',
+                          borderRadius: 6,
+                          background: 'var(--bg-sunken)',
+                        }}
+                      />
+                      <div className="hint" style={{ flexBasis: '100%' }}>
+                        Cut from the recording at its own resolution, so this is as much of
+                        this person as the camera saw. If it is still not enough to say who
+                        they are, it is not a face worth naming — delete it.
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

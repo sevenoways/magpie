@@ -24,7 +24,7 @@ import {
   normalise,
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
-import { chooseSegment, widen } from '../plugins/recognise-faces/dist/frames.js';
+import { chooseSegment, faceViewBox, widen } from '../plugins/recognise-faces/dist/frames.js';
 
 /** Empty outputs for every stride, with one anchor made interesting. */
 function outputsWith(level, index, { cls, obj, bbox, kps }) {
@@ -223,4 +223,48 @@ test('a person box is widened before cropping, and stays inside the frame', () =
   const edge = widen({ x: 0.9, y: 0.9, width: 0.1, height: 0.1 }, 1);
   assert.ok(edge.x + edge.width <= 1 + 1e-9, `${edge.x} + ${edge.width}`);
   assert.ok(edge.y + edge.height <= 1 + 1e-9);
+});
+
+/**
+ * Showing a face at a size somebody can judge.
+ *
+ * The queue used to offer a 64-pixel square and ask who it was. These cover
+ * the geometry behind the bigger crop: a square that holds the hair and
+ * collar a person is recognised by, and that stays inside the picture however
+ * close to its edge the face was found.
+ */
+test('the face view keeps its size wherever in the frame the face is', () => {
+  const image = { width: 640, height: 480 };
+  const face = { x: 300, y: 200, width: 100, height: 120 };
+
+  // A 60% margin on the longer side: 120 * 1.6 = 192, square, centred.
+  const middle = faceViewBox(face, image, 0.6);
+  assert.equal(middle.width, 192);
+  assert.equal(middle.height, 192);
+  assert.equal(middle.left, 350 - 96);
+  assert.equal(middle.top, 260 - 96);
+
+  // Hard against the top-left. It slides back inside rather than shrinking,
+  // because a face at the edge deserves the same look as one in the middle.
+  const corner = faceViewBox({ x: 0, y: 0, width: 100, height: 120 }, image, 0.6);
+  assert.equal(corner.left, 0);
+  assert.equal(corner.top, 0);
+  assert.equal(corner.width, 192, 'same size, moved — not cropped smaller');
+
+  // And against the bottom-right, where the old arithmetic ran off the end
+  // and handed ffmpeg a crop wider than what was left of the image.
+  const far = faceViewBox({ x: 600, y: 440, width: 100, height: 120 }, image, 0.6);
+  assert.equal(far.left + far.width, 640);
+  assert.equal(far.top + far.height, 480);
+  assert.ok(far.left >= 0 && far.top >= 0);
+});
+
+test('the face view never asks for more picture than there is', () => {
+  // A face filling a small crop: the square wants 320 pixels and there are
+  // 200. Asking ffmpeg for the larger one yields nothing at all.
+  const box = faceViewBox({ x: 10, y: 10, width: 180, height: 180 }, { width: 200, height: 200 }, 0.6);
+  assert.equal(box.width, 200);
+  assert.equal(box.height, 200);
+  assert.equal(box.left, 0);
+  assert.equal(box.top, 0);
 });

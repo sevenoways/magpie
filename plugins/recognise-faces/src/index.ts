@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
-import { cropPerson, findSegment, type Box } from './frames.js';
+import { cropPerson, faceViewBox, findSegment, type Box } from './frames.js';
 import {
   DEFAULT_THRESHOLD,
   bestMatch,
@@ -43,8 +43,19 @@ interface UnknownFace {
   cameraId: string;
   at: number;
   embedding: number[];
-  /** Where the crop was written, for the dashboard to show. */
+  /** Where the face crop was written, for the dashboard to show. */
   image: string;
+  /**
+   * The whole person the face was found in, written beside it.
+   *
+   * A face alone is often not enough to say who somebody is — at a distance,
+   * at night, half-turned away, a hundred-pixel face could be any of several
+   * people you know. What settles it is everything around it: height, build,
+   * what they are wearing, how they stand, where in the garden they are. The
+   * pixels for that were already in hand when the face was cut out of them,
+   * and throwing them away made naming a face a guess.
+   */
+  scene?: string;
 }
 
 interface Store {
@@ -432,12 +443,20 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const facesDir = path.join(this.storageDir, 'faces');
     await mkdir(facesDir, { recursive: true });
     const file = path.join(facesDir, `${id}.jpg`);
+    const scene = path.join(facesDir, `${id}-scene.jpg`);
 
+    const ffmpegPath = this.host.config.ffmpegPath;
     try {
-      await writeCrop(this.host.config.ffmpegPath, image, face, file);
+      await writeFaceCrop(ffmpegPath, image, face, file);
     } catch {
       return;
     }
+    // The wider picture is a nicety, so a failure here loses the context and
+    // not the face.
+    const sceneWritten = await writeScene(ffmpegPath, image, scene).then(
+      () => true,
+      () => false,
+    );
 
     this.store.unknown.unshift({
       id,
@@ -446,11 +465,35 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       at: Date.now(),
       embedding,
       image: file,
+      ...(sceneWritten ? { scene } : {}),
     });
     // A bounded queue, because a busy street would otherwise fill the disk
     // with the faces of strangers nobody will ever name.
+    const evicted = this.store.unknown.slice(MAX_UNKNOWN);
     this.store.unknown = this.store.unknown.slice(0, MAX_UNKNOWN);
+    for (const face of evicted) await this.discard(face);
     await this.save();
+  }
+
+  /**
+   * Remove the pictures held for a face that is leaving the queue.
+   *
+   * Nothing did this before, so every face Magpie had ever shown was still on
+   * the disk: the ones deleted unseen, the ones given a name, and the ones
+   * that simply fell off the end of a forty-long queue. The screen said
+   * "photographs of people, kept on this machine until you name or delete
+   * them" and the first half of that was true.
+   *
+   * It matters most for the ones that were named. A person is kept as numbers
+   * — the embedding is what matching uses — precisely so that knowing who
+   * somebody is does not mean keeping a photograph of them. Leaving the
+   * photograph behind gave away the whole point.
+   */
+  private async discard(face: UnknownFace): Promise<void> {
+    for (const file of [face.image, face.scene]) {
+      if (!file) continue;
+      await rm(file, { force: true }).catch(() => undefined);
+    }
   }
 
   private registerRoutes(host: PluginHost): void {
@@ -470,6 +513,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           cameraId: face.cameraId,
           eventId: face.eventId,
           at: face.at,
+          hasScene: Boolean(face.scene),
         })),
       },
     }));
@@ -482,8 +526,13 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       const id = req.query.id;
       const face = this.store.unknown.find((f) => f.id === id);
       if (!face) return { status: 404, body: { error: 'no such face' } };
+      // Two views of the same moment: the face, and the whole person it was
+      // cut out of. Naming a stranger from a head-and-shoulders thumbnail is
+      // guesswork; the wider one is usually what settles it.
+      const file = req.query.view === 'scene' ? face.scene : face.image;
+      if (!file) return { status: 404, body: { error: 'no such view' } };
       try {
-        return { contentType: 'image/jpeg', body: await readFile(face.image) };
+        return { contentType: 'image/jpeg', body: await readFile(file) };
       } catch {
         return { status: 404, body: { error: 'the crop is no longer on disk' } };
       }
@@ -531,6 +580,11 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         this.store.people.push(person);
       }
       person.embeddings.push(face!.embedding);
+      // The numbers are what recognition uses from here. Keeping the
+      // photograph as well would mean naming somebody puts a picture of them
+      // on this disk permanently, which is exactly what the embedding exists
+      // to avoid.
+      if (face) await this.discard(face);
       await this.save();
 
       host.log.info(`face named: ${person.name} (${person.embeddings.length} example(s))`);
@@ -546,7 +600,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         this.store.people = this.store.people.filter((p) => p.id !== body.personId);
       }
       if (body.faceId) {
+        const going = this.store.unknown.filter((f) => f.id === body.faceId);
         this.store.unknown = this.store.unknown.filter((f) => f.id !== body.faceId);
+        for (const face of going) await this.discard(face);
       }
 
       const removed = before - (this.store.people.length + this.store.unknown.length);
@@ -615,27 +671,66 @@ function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
   });
 }
 
-/** Write a face crop as a JPEG, for the dashboard to show while naming it. */
-function writeCrop(
+/**
+ * Pixels to show a face at, at most.
+ *
+ * It used to be 160, and the dashboard then displayed that at 64 — so a face
+ * cut out of a 5120-wide recording was shown at a fortieth of the detail that
+ * had been captured of it, and nobody could tell who they were looking at.
+ */
+const FACE_VIEW_PX = 384;
+
+/** And the whole person, which is the picture that usually answers the
+ *  question. The person crop arrives 640 across, so this keeps it as it is. */
+const SCENE_VIEW_PX = 640;
+
+/**
+ * How much room to leave around the face box.
+ *
+ * Generous, because the margin is what carries hair, ears, a hat, a collar —
+ * the things a person actually recognises somebody by. The detector's box is
+ * drawn tight around eyes, nose and mouth, and a crop that tight looks like
+ * nobody in particular.
+ */
+const FACE_MARGIN = 0.6;
+
+/** Write the face as a JPEG, for the dashboard to show while naming it. */
+function writeFaceCrop(
   ffmpegPath: string,
   image: RgbImage,
   face: { x: number; y: number; width: number; height: number },
   file: string,
 ): Promise<void> {
-  const margin = 0.3;
-  const side = Math.round(Math.max(face.width, face.height) * (1 + margin));
-  const left = Math.max(0, Math.round(face.x + face.width / 2 - side / 2));
-  const top = Math.max(0, Math.round(face.y + face.height / 2 - side / 2));
-  const width = Math.min(side, image.width - left);
-  const height = Math.min(side, image.height - top);
+  const { left, top, width, height } = faceViewBox(face, image, FACE_MARGIN);
 
+  return writeJpeg(ffmpegPath, image, file, [
+    `crop=${width}:${height}:${left}:${top}`,
+    // Shrink to fit, never stretch to fill. Enlarging a small face to a fixed
+    // size makes a blurred smear look like detail, which is the same mistake
+    // that once put a patch of hedge in the queue to be named.
+    `scale='min(${FACE_VIEW_PX},iw)':-2`,
+  ]);
+}
+
+/** Write the whole person the face was found in. */
+function writeScene(ffmpegPath: string, image: RgbImage, file: string): Promise<void> {
+  return writeJpeg(ffmpegPath, image, file, [`scale='min(${SCENE_VIEW_PX},iw)':-2`]);
+}
+
+/** Encode a raw RGB frame to a JPEG on disk, through a filter chain. */
+function writeJpeg(
+  ffmpegPath: string,
+  image: RgbImage,
+  file: string,
+  filters: string[],
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
       '-f', 'rawvideo', '-pix_fmt', 'rgb24',
       '-s', `${image.width}x${image.height}`,
       '-i', 'pipe:0',
-      '-vf', `crop=${width}:${height}:${left}:${top},scale=160:160`,
+      '-vf', filters.join(','),
       '-frames:v', '1', file,
     ]);
     child.on('error', reject);

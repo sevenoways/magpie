@@ -194,3 +194,32 @@ export function cropPerson(opts: {
     });
   });
 }
+
+/**
+ * The square of pixels to show for a face, in the image it was found in.
+ *
+ * Pure, because it is arithmetic with four ways to be wrong — a face near any
+ * edge of the crop pushes the square off it, and a square that runs off the
+ * image gives ffmpeg a negative offset and no picture at all. The face the
+ * detector returns is a tight box around eyes, nose and mouth; a margin is
+ * what adds the hair, ears and collar that a person is actually recognised by.
+ */
+export function faceViewBox(
+  face: { x: number; y: number; width: number; height: number },
+  image: { width: number; height: number },
+  margin: number,
+): { left: number; top: number; width: number; height: number } {
+  // Never larger than the image itself, or the clamping below cannot place it.
+  const side = Math.min(
+    Math.round(Math.max(face.width, face.height) * (1 + margin)),
+    image.width,
+    image.height,
+  );
+  const centreX = face.x + face.width / 2;
+  const centreY = face.y + face.height / 2;
+  // Slide back inside rather than shrink: a face at the edge of the crop
+  // should still be shown at the same size as one in the middle.
+  const left = Math.max(0, Math.min(Math.round(centreX - side / 2), image.width - side));
+  const top = Math.max(0, Math.min(Math.round(centreY - side / 2), image.height - side));
+  return { left, top, width: side, height: side };
+}

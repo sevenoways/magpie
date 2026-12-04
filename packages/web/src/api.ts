@@ -60,6 +60,9 @@ export interface WaitingFace {
   cameraId: string;
   eventId: string;
   at: number;
+  /** Whether the wider picture — the whole person — was kept alongside the
+   *  face. Older entries, written before it was, have only the face. */
+  hasScene?: boolean;
 }
 
 export interface PeopleState {
