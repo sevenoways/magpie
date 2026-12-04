@@ -74,5 +74,17 @@ cd /app
 # Told how much it may use, V8 collects within it and the figure stays flat.
 HEAP_MB="$(node /app/scripts/heap-budget.mjs 2>/dev/null || echo 384)"
 
+# Room for slow storage.
+#
+# Node runs every filesystem call on libuv's thread pool, four threads by
+# default, and footage here lives on whatever the user mounted — frequently a
+# NAS, where a single stat can take a hundred times what it costs on the SD
+# card. Four threads are enough to be filled by one directory walk over SMB,
+# and while they are full every other file read in the process waits, however
+# local the file. Sixteen is not a fix for doing too much I/O — that belongs in
+# the code, and the recorder no longer walks every segment — but it keeps one
+# slow share from being able to stall everything else.
+export UV_THREADPOOL_SIZE=16
+
 bashio::log.info "Starting Magpie (data in ${DATA_DIR}, config ${CONFIG_FILE}, heap ${HEAP_MB}MB)"
 exec node --enable-source-maps --max-old-space-size="${HEAP_MB}" packages/core/dist/main.js

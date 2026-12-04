@@ -13,8 +13,15 @@ const SEGMENT_NAME_RE = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.mp4$/;
 export interface Segment {
   path: string;
   startedAt: number;
-  /** Bytes. Zero-length segments happen when ffmpeg is killed mid-write. */
-  size: number;
+  /**
+   * Bytes, when somebody has asked for them.
+   *
+   * Absent from a plain listing, because a size costs a stat per file and
+   * nothing but the store needs one. See `listSegments` for why that matters.
+   * Undefined means "not looked up", never "empty": zero-length segments do
+   * happen when ffmpeg is killed mid-write, and the two must not be confused.
+   */
+  size?: number;
   /**
    * When this segment's footage ends, derived from the NEXT segment's start
    * rather than from `segmentSeconds`.
@@ -140,7 +147,10 @@ export class Recorder {
         // Nor announce one ffmpeg was killed partway through: it is indexed
         // as footage and offered for playback, and it cannot be played.
         if (!(await this.isUsable(seg))) continue;
-        this.opts.onSegment?.(seg);
+        // Its size, here and nowhere else: this is the handful of segments
+        // that get stored, rather than every file on the share.
+        const sized = await this.withSize(seg);
+        if (sized) this.opts.onSegment?.(sized);
       }
       this.reportDiscarded();
     } catch (err) {
@@ -204,7 +214,26 @@ export class Recorder {
     return checked;
   }
 
-  /** Every segment on disk for this camera, oldest first. */
+  /**
+   * Every segment on disk for this camera, oldest first.
+   *
+   * One readdir, and not one stat. The filename carries the start time and a
+   * segment's footage ends where the next one's begins, so the entire listing
+   * — times, order, which file ffmpeg still has open — falls out of the names
+   * alone.
+   *
+   * This used to stat every file to collect its size, and that was the single
+   * worst thing in Magpie. Node runs filesystem calls on libuv's thread pool,
+   * four threads by default, and the scan below runs every five seconds per
+   * camera. On the installation this was found on — two cameras, three days of
+   * footage on a NAS — that was 32,000 stats over SMB every five seconds, a
+   * pass that cannot finish before the next one starts. The pool stayed full
+   * for as long as Magpie ran, and every other file read in the process queued
+   * behind it forever: the dashboard's own JavaScript never arrived, so the
+   * page sat blank while the API answered in thirty milliseconds, because the
+   * API touches no files. Sizes are now looked up for the one or two segments
+   * about to be recorded, which is the only place a size was ever used.
+   */
   async listSegments(): Promise<Segment[]> {
     let names: string[];
     try {
@@ -212,19 +241,24 @@ export class Recorder {
     } catch {
       return [];
     }
-    const found: Array<{ path: string; startedAt: number; size: number }> = [];
+    const found: Array<{ path: string; startedAt: number }> = [];
     for (const name of names) {
       const startedAt = parseSegmentName(name);
       if (startedAt === null) continue;
-      const full = path.join(this.segmentDir, name);
-      try {
-        const info = await stat(full);
-        found.push({ path: full, startedAt, size: info.size });
-      } catch {
-        // Deleted between readdir and stat; ignore.
-      }
+      found.push({ path: path.join(this.segmentDir, name), startedAt });
     }
     return withSegmentBounds(found, this.opts.config.segmentSeconds * 1000);
+  }
+
+  /** The segment with its size filled in, or undefined if it has gone. Worth
+   *  a stat only for a segment being handed to something that stores it. */
+  private async withSize(seg: Segment): Promise<Segment | undefined> {
+    try {
+      return { ...seg, size: (await stat(seg.path)).size };
+    } catch {
+      // Deleted since the listing; not an error, just no longer a segment.
+      return undefined;
+    }
   }
 
   /**
@@ -344,7 +378,7 @@ export class Recorder {
 
     const all = await this.listSegments();
     const covering = all.filter(
-      (seg) => seg.finalised && seg.size > 0 && seg.startedAt <= to && seg.endsAt >= from,
+      (seg) => seg.finalised && notEmpty(seg) && seg.startedAt <= to && seg.endsAt >= from,
     );
     // Drop the ones ffmpeg never finished writing. Checking here rather than
     // in listSegments keeps it to the few segments a clip needs instead of
@@ -569,9 +603,20 @@ export function clipReadiness(
   const open = segments.find((seg) => !seg.finalised);
   if (open && open.startedAt <= to) return 'pending';
   const covering = segments.filter(
-    (seg) => seg.finalised && seg.size > 0 && seg.startedAt <= to && seg.endsAt >= from,
+    (seg) => seg.finalised && notEmpty(seg) && seg.startedAt <= to && seg.endsAt >= from,
   );
   return covering.length ? 'ready' : 'absent';
+}
+
+/**
+ * Is this segment anything other than a known-empty file?
+ *
+ * An unknown size means nobody has looked, which is the normal state of a
+ * plain listing — not a reason to treat a segment as having no footage. Only a
+ * size that was looked up and came back zero disqualifies one.
+ */
+function notEmpty(seg: Segment): boolean {
+  return seg.size === undefined || seg.size > 0;
 }
 
 function delay(ms: number): Promise<void> {
@@ -586,7 +631,7 @@ function delay(ms: number): Promise<void> {
  * so nothing reads it anyway.
  */
 export function withSegmentBounds(
-  found: Array<{ path: string; startedAt: number; size: number }>,
+  found: Array<{ path: string; startedAt: number; size?: number }>,
   fallbackMs: number,
 ): Segment[] {
   const sorted = [...found].sort((a, b) => a.startedAt - b.startedAt);

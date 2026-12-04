@@ -11,6 +11,19 @@ at the time.
 
 - Show the face at a size somebody could name
 
+## 1.7.0
+
+- Stop the dashboard being starved by the footage share. The recorder statted
+  every segment file every five seconds; with days of footage on a NAS that
+  filled Node's four-thread filesystem pool for good, and the page's own
+  JavaScript queued behind it and never arrived. A listing now costs one
+  directory read, the dashboard is served from memory, and the version the
+  dashboard reports is the version that is running.
+
+## 1.6.0
+
+- Show the face at a size somebody could name
+
 ## 1.5.0
 
 - Throw away the recordings that can never be played

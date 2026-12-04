@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
-import { rm, stat, readFile } from 'node:fs/promises';
+import { readdir, rm, stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Logger, MagpieConfig, MagpieEventName } from '@magpie/sdk';
@@ -10,6 +10,7 @@ import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
 import { addCamera, removeCamera, saveZones } from './config.js';
+import { VERSION } from './version.js';
 import {
   assessCleanup,
   findStrandedDataDirs,
@@ -18,10 +19,6 @@ import {
   removeDataDir,
 } from './cleanup.js';
 
-/** The running version, reported by /api/status and compared against the
- *  published one. Kept beside the server that serves it so there is one
- *  literal to bump rather than several that can disagree. */
-const VERSION = '1.3.0';
 
 /** Pull the version out of an add-on manifest. A three-line parse rather than
  *  a YAML dependency in the hot path: the file is the Supervisor's, its shape
@@ -86,6 +83,19 @@ export class ApiServer {
   private server?: http.Server;
   private wss?: WebSocketServer;
   private clients = new Set<WebSocket>();
+  /**
+   * The built web UI, held in memory.
+   *
+   * The dashboard is a couple of hundred kilobytes of files that cannot change
+   * while the process runs, and reading them from disk on demand made the UI
+   * hostage to every other filesystem call Magpie makes. Node runs those on
+   * libuv's four-thread pool, and a recorder walking tens of thousands of
+   * segments on a NAS keeps that pool full: the API stayed instant, because it
+   * touches no files, while the page's JavaScript queued behind the share and
+   * never arrived at all. Read once at startup, the UI cannot be starved by
+   * anything.
+   */
+  private web = new Map<string, Buffer>();
 
   constructor(private readonly opts: ApiOptions) {}
 
@@ -119,6 +129,8 @@ export class ApiServer {
     for (const name of PUSHED_EVENTS) {
       this.opts.bus.on(name, (payload) => this.broadcast(name, payload));
     }
+
+    if (this.opts.webDir) await this.loadWeb(this.opts.webDir);
 
     this.server = server;
     const port = this.opts.config.port;
@@ -765,32 +777,68 @@ export class ApiServer {
     }
   }
 
+  /**
+   * Read the built web UI into memory, once.
+   *
+   * A failure here is not fatal: the UI is missing either way, and a Magpie
+   * recording footage without a dashboard is worth more than one that refuses
+   * to start.
+   */
+  private async loadWeb(webDir: string): Promise<void> {
+    const walk = async (dir: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        // Keyed by URL path, so serving is a map lookup and no request can
+        // turn into a filesystem path at all.
+        const key = path.relative(webDir, full).split(path.sep).join('/');
+        this.web.set(key, await readFile(full));
+      }
+    };
+
+    try {
+      await walk(webDir);
+      const bytes = [...this.web.values()].reduce((sum, b) => sum + b.length, 0);
+      this.opts.log.debug(
+        `web UI loaded: ${this.web.size} file(s), ${Math.round(bytes / 1024)}KB`,
+      );
+    } catch (err) {
+      this.opts.log.warn(
+        `web UI not loaded from ${webDir}: ${(err as Error).message}. ` +
+          'Run "npm run web:build" if you want the dashboard.',
+      );
+    }
+  }
+
   /** Serve the built web UI, falling back to index.html so client-side
    *  routing works on a deep link. */
-  private async serveStatic(route: string, res: http.ServerResponse): Promise<void> {
-    const webDir = this.opts.webDir!;
+  private serveStatic(route: string, res: http.ServerResponse): void {
     const rel = route === '/' ? 'index.html' : route.replace(/^\/+/, '');
-    const resolved = path.resolve(webDir, rel);
-    // Reject anything that escapes the web directory.
-    if (!resolved.startsWith(path.resolve(webDir))) {
-      sendJson(res, 403, { error: 'forbidden' });
+    const body = this.web.get(rel);
+    if (body) {
+      res.writeHead(200, { 'content-type': contentTypeFor(rel) });
+      res.end(body);
       return;
     }
-    try {
-      const body = await readFile(resolved);
-      res.writeHead(200, { 'content-type': contentTypeFor(resolved) });
-      res.end(body);
-    } catch {
-      try {
-        const index = await readFile(path.join(webDir, 'index.html'));
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end(index);
-      } catch {
-        sendJson(res, 404, {
-          error: 'web UI is not built. Run: npm run web:build',
-        });
-      }
+
+    // A deep link is a route the client router owns, so hand it the shell.
+    // A missing asset, though, is a broken build: answering with HTML makes a
+    // script tag fail on a MIME type instead of saying what is wrong.
+    if (rel.startsWith('assets/')) {
+      sendJson(res, 404, { error: `no such asset: ${rel}` });
+      return;
     }
+    const index = this.web.get('index.html');
+    if (!index) {
+      sendJson(res, 404, { error: 'web UI is not built. Run: npm run web:build' });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(index);
   }
 
   async stop(): Promise<void> {

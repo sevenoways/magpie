@@ -17,7 +17,12 @@ import path from 'node:path';
 import os from 'node:os';
 import fsp from 'node:fs/promises';
 
-import { Recorder, inspectMp4, mp4IsComplete } from '../packages/pipeline/dist/recorder.js';
+import {
+  Recorder,
+  clipReadiness,
+  inspectMp4,
+  mp4IsComplete,
+} from '../packages/pipeline/dist/recorder.js';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -32,7 +37,7 @@ function fakeSegment(mdatBytes = 4096) {
   return Buffer.concat([box('ftyp', 24), box('mdat', mdatBytes), box('moov', 512)]);
 }
 
-async function recorderOn(dir, files) {
+async function recorderOn(dir, files, onSegment) {
   const segmentDir = path.join(dir, 'recordings', 'cam1');
   await fsp.mkdir(segmentDir, { recursive: true });
   for (const [name, bytes] of Object.entries(files)) {
@@ -52,6 +57,7 @@ async function recorderOn(dir, files) {
       postCapture: 5,
     },
     log: quiet,
+    onSegment,
   });
   return { recorder, segmentDir };
 }
@@ -167,6 +173,88 @@ test('unreadable storage costs nothing: no deletion, and it is asked again', asy
     await recorder.sweepUnreadable();
     assert.equal((await fsp.readdir(segmentDir)).length, 2);
     assert.equal(await exists(path.join(segmentDir, '20261201-095500.mp4')), true);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Listing segments without touching them.
+ *
+ * The listing used to stat every file to collect a size. Nothing but the event
+ * store ever read that size, and the cost was ruinous: four libuv threads,
+ * tens of thousands of segments on a NAS, a scan every five seconds, and every
+ * other file read in the process — the dashboard's own JavaScript — queued
+ * behind the share indefinitely.
+ *
+ * So these pin both halves of the bargain. A plain listing must not let
+ * "nobody looked at the size" be mistaken for "the file is empty", which would
+ * quietly make every clip unextractable. And the few segments that do get
+ * stored must still arrive with their real size.
+ */
+const at = (h, mi, sec) => new Date(2026, 11, 1, h, mi, sec).getTime();
+
+test('a plain listing reports no size, because it did not look', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-listing-'));
+  try {
+    const { recorder } = await recorderOn(dir, {
+      '20261201-095500.mp4': fakeSegment(),
+      '20261201-095510.mp4': fakeSegment(),
+      'notes.txt': Buffer.from('not a segment'),
+    });
+
+    const segments = await recorder.listSegments();
+    assert.equal(segments.length, 2);
+    // Times, order and which file is still open, all out of the names.
+    assert.equal(segments[0].startedAt, at(9, 55, 0));
+    assert.equal(segments[0].endsAt, at(9, 55, 10));
+    assert.equal(segments[0].finalised, true);
+    assert.equal(segments[1].finalised, false);
+    // And no size, because nobody asked for one.
+    assert.equal(segments[0].size, undefined);
+    assert.equal(segments[1].size, undefined);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unknown size is footage, not an empty file', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-unknown-size-'));
+  try {
+    const { recorder } = await recorderOn(dir, {
+      '20261201-095500.mp4': fakeSegment(),
+      '20261201-095510.mp4': fakeSegment(),
+      '20261201-095520.mp4': fakeSegment(),
+    });
+
+    const segments = await recorder.listSegments();
+    // The window falls inside the first two, both closed. Were an absent size
+    // read as zero bytes, this would say "absent" and no clip would ever be
+    // cut again.
+    assert.equal(clipReadiness(segments, at(9, 55, 1), at(9, 55, 11)), 'ready');
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a segment handed to the store still carries its size', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-sized-'));
+  try {
+    const bytes = fakeSegment(8192);
+    const announced = [];
+    const { recorder } = await recorderOn(
+      dir,
+      { '20261201-095500.mp4': bytes, '20261201-095510.mp4': fakeSegment() },
+      (seg) => announced.push(seg),
+    );
+
+    await recorder.scanForNew();
+
+    // Only the closed one, and with the size the file really is: the store
+    // records bytes, and this is the one place a stat is worth its cost.
+    assert.equal(announced.length, 1);
+    assert.equal(announced[0].startedAt, at(9, 55, 0));
+    assert.equal(announced[0].size, bytes.length);
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }
