@@ -35,6 +35,11 @@ export interface SegmentHit {
  * nonsense rather than an error.
  */
 export function chooseSegment(names: string[], atMs: number): { name: string; offset: number } | undefined {
+  return pick(sortedStarts(names), atMs);
+}
+
+/** Segment names in time order, with the unparseable ones dropped. */
+function sortedStarts(names: string[]): Array<{ name: string; startedAt: number }> {
   const starts: Array<{ name: string; startedAt: number }> = [];
   for (const name of names) {
     if (!name.endsWith('.mp4')) continue;
@@ -42,7 +47,13 @@ export function chooseSegment(names: string[], atMs: number): { name: string; of
     if (startedAt !== null) starts.push({ name, startedAt });
   }
   starts.sort((a, b) => a.startedAt - b.startedAt);
+  return starts;
+}
 
+function pick(
+  starts: Array<{ name: string; startedAt: number }>,
+  atMs: number,
+): { name: string; offset: number } | undefined {
   const index = starts.findLastIndex((segment) => segment.startedAt <= atMs);
   if (index === -1) return undefined;
   const best = starts[index]!;
@@ -71,6 +82,49 @@ export function chooseSegment(names: string[], atMs: number): { name: string; of
  *  ffmpeg can only cut on a keyframe — but a file spanning more than this
  *  means recording was interrupted rather than merely stretched. */
 const MAX_SEGMENT_SECONDS = 15 * 60;
+
+/**
+ * The segment directory, read once and asked many times.
+ *
+ * `findSegment` reads the directory and parses every name on each call, which
+ * is honest for one event and ruinous for a scan: this installation holds
+ * about 34,000 segments per camera on a NAS, and the scan of 617 stored
+ * events was therefore doing 617 directory reads over SMB and building and
+ * sorting twenty million throwaway objects — while the same process was
+ * recording two streams and running detection on a Raspberry Pi.
+ *
+ * The listing is a snapshot. That is correct for a scan over past events:
+ * footage the recorder adds while it runs is newer than anything being
+ * scanned, and footage retention removes is caught by the open failing.
+ */
+export class SegmentIndex {
+  private constructor(
+    private readonly dir: string,
+    private readonly starts: Array<{ name: string; startedAt: number }>,
+  ) {}
+
+  static async read(recordingsDir: string, cameraId: string): Promise<SegmentIndex> {
+    const dir = path.join(recordingsDir, cameraId);
+    let names: string[] = [];
+    try {
+      names = await readdir(dir);
+    } catch {
+      // No directory is not an error here: the camera may never have
+      // recorded. An index over nothing answers "no footage" to everything.
+    }
+    return new SegmentIndex(dir, sortedStarts(names));
+  }
+
+  get size(): number {
+    return this.starts.length;
+  }
+
+  find(atMs: number): SegmentHit | undefined {
+    const chosen = pick(this.starts, atMs);
+    if (!chosen) return undefined;
+    return { path: path.join(this.dir, chosen.name), offset: chosen.offset };
+  }
+}
 
 /** Find the recorded segment covering a moment, if it is still on disk. */
 export async function findSegment(

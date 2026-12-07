@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
-import { cropPerson, faceViewBox, findSegment, type Box } from './frames.js';
+import { cropPerson, faceViewBox, findSegment, SegmentIndex, type Box } from './frames.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
@@ -393,11 +393,26 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const recordings = path.join(this.host.config.dataDir, 'recordings');
     let fromFootage = 0;
 
+    // One listing per camera for the whole scan, rather than one per event.
+    // The directory holds tens of thousands of files on a share, and reading
+    // it again for each of several hundred events is most of what the scan
+    // was costing the machine it has to share with recording.
+    const indexes = new Map<string, SegmentIndex>();
+    const indexFor = async (cameraId: string): Promise<SegmentIndex> => {
+      let held = indexes.get(cameraId);
+      if (!held) {
+        held = await SegmentIndex.read(recordings, cameraId);
+        indexes.set(cameraId, held);
+        this.host?.log.debug(`${cameraId}: ${held.size} segment(s) to scan against`);
+      }
+      return held;
+    };
+
     for (const event of events) {
       if (!this.scan) break; // Cancelled by an unload.
       try {
         const segment = event.box
-          ? await findSegment(recordings, event.cameraId, event.startedAt)
+          ? (await indexFor(event.cameraId)).find(event.startedAt)
           : undefined;
 
         if (segment) {
@@ -654,6 +669,17 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * How long one decode may take before it is given up on.
+ *
+ * Snapshots live on the same share as the footage, so a decode can block on
+ * storage rather than on work. Without a limit the promise never settles, the
+ * ffmpeg child stays, and everything it has already written to the pipe is
+ * held for as long as the process runs — which is a leak wearing the costume
+ * of a slow disk. `cropPerson` has had this from the start; this did not.
+ */
+const DECODE_TIMEOUT_MS = 20_000;
+
 /** Decode a JPEG to raw RGB using the ffmpeg that is already a dependency. */
 function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
   return new Promise((resolve, reject) => {
@@ -667,10 +693,15 @@ function decodeJpeg(ffmpegPath: string, file: string): Promise<RgbImage> {
     ]);
     const chunks: Buffer[] = [];
     const errors: Buffer[] = [];
+    const timer = setTimeout(() => child.kill('SIGKILL'), DECODE_TIMEOUT_MS);
     child.stdout.on('data', (c: Buffer) => chunks.push(c));
     child.stderr.on('data', (c: Buffer) => errors.push(c));
-    child.on('error', reject);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     child.on('close', (code) => {
+      clearTimeout(timer);
       if (code !== 0) {
         reject(new Error(Buffer.concat(errors).toString('utf8').trim() || `ffmpeg exited ${code}`));
         return;

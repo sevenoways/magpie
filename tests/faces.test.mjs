@@ -24,7 +24,15 @@ import {
   normalise,
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
-import { chooseSegment, faceViewBox, widen } from '../plugins/recognise-faces/dist/frames.js';
+import {
+  chooseSegment,
+  faceViewBox,
+  SegmentIndex,
+  widen,
+} from '../plugins/recognise-faces/dist/frames.js';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   capFromSettings,
   DEFAULT_MAX_UNKNOWN,
@@ -362,4 +370,51 @@ test('the cap is read from settings, within reason', () => {
   const clamped = [];
   assert.equal(capFromSettings(1e9, (w) => clamped.push(w)), MAX_MAX_UNKNOWN);
   assert.equal(clamped.length, 1);
+});
+
+/**
+ * One listing for a scan, not one per event.
+ *
+ * The scan of stored events read the segment directory once for every event
+ * it looked at. On the Pi that is a few hundred reads of a thirty-thousand
+ * file directory over SMB, and a sorted array of thirty thousand objects
+ * thrown away each time, while the same process records two cameras.
+ */
+test('the segment index answers many events from one directory read', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-index-'));
+  try {
+    const camDir = path.join(dir, 'cam1');
+    await fsp.mkdir(camDir, { recursive: true });
+    const names = ['20251101-100000.mp4', '20251101-100010.mp4', '20251101-100020.mp4'];
+    for (const name of names) await fsp.writeFile(path.join(camDir, name), '');
+
+    const index = await SegmentIndex.read(dir, 'cam1');
+    assert.equal(index.size, 3);
+
+    const at = Date.parse('2025-11-01T10:00:14');
+    const hit = index.find(at);
+    // The newest segment is the one ffmpeg still has open, so the moment
+    // lands in the middle one, four seconds in.
+    assert.equal(path.basename(hit.path), '20251101-100010.mp4');
+    assert.equal(hit.offset, 4);
+
+    // It agrees with the function it replaces, which is the point: this is
+    // the same decision made once instead of once per event.
+    assert.deepEqual(index.find(at), {
+      path: path.join(camDir, chooseSegment(names, at).name),
+      offset: chooseSegment(names, at).offset,
+    });
+
+    // A moment with no footage before it, and one in the open segment, are
+    // both "no footage" rather than a wrong answer.
+    assert.equal(index.find(Date.parse('2025-11-01T09:59:00')), undefined);
+    assert.equal(index.find(Date.parse('2025-11-01T10:00:25')), undefined);
+
+    // A camera that never recorded answers the same way rather than throwing.
+    const empty = await SegmentIndex.read(dir, 'cam-that-never-ran');
+    assert.equal(empty.size, 0);
+    assert.equal(empty.find(at), undefined);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
 });
