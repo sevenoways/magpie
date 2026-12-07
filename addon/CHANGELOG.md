@@ -9,23 +9,7 @@ at the time.
 
 ## 1.11.0
 
-- Stop the retention sweep freezing everything while it runs
-
-  Deciding whether to keep a segment meant asking whether any event covered
-  it, and that was a linear scan of every event in the retention window, once
-  per segment: 33,870 segments against 15,827 events is 536 million
-  comparisons per camera, with nothing in the loop to yield at. Measured, a
-  timer set for every second during the sweep fired zero times. That is why
-  the dashboard went unreachable for minutes at a time, why Home Assistant
-  logged "Cannot connect to host 172.30.33.1:8099" while the app was
-  perfectly alive, and why Magpie's own memory watch never managed to write a
-  line before the process died.
-
-  The windows are now sorted once and binary-searched, and the sweep gives
-  the event loop a turn every twenty milliseconds. The same work went from
-  26.6 seconds to 0.3.
-
-  This is not the memory bug. That is still being hunted.
+- Stop the retention sweep freezing the process
 
 ## 1.10.0
 
