@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
 import { cropPerson, faceViewBox, findSegment, type Box } from './frames.js';
+import { newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
   bestMatch,
@@ -41,6 +42,15 @@ interface UnknownFace {
   id: string;
   eventId: string;
   cameraId: string;
+  /**
+   * When the person was there — the event's own time, not when the face was
+   * cut out of the footage.
+   *
+   * Those are the same thing for a face found as it happens, and they are not
+   * the same thing at all for a face found by scanning old footage. This is
+   * what the queue is ordered and trimmed by, and what the dashboard shows, so
+   * it has to be the time that means something to a person looking at it.
+   */
   at: number;
   embedding: number[];
   /** Where the face crop was written, for the dashboard to show. */
@@ -421,7 +431,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
 
   /** Keep an unrecognised face so it can be named later. */
   private async remember(
-    event: { id: string; cameraId: string },
+    event: FaceEvent,
     embedding: number[],
     image: RgbImage,
     face: { x: number; y: number; width: number; height: number },
@@ -458,19 +468,17 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       () => false,
     );
 
-    this.store.unknown.unshift({
+    this.store.unknown.push({
       id,
       eventId: event.id,
       cameraId: event.cameraId,
-      at: Date.now(),
+      at: event.startedAt,
       embedding,
       image: file,
       ...(sceneWritten ? { scene } : {}),
     });
-    // A bounded queue, because a busy street would otherwise fill the disk
-    // with the faces of strangers nobody will ever name.
-    const evicted = this.store.unknown.slice(MAX_UNKNOWN);
-    this.store.unknown = this.store.unknown.slice(0, MAX_UNKNOWN);
+    const { kept, evicted } = newestFirst(this.store.unknown, MAX_UNKNOWN);
+    this.store.unknown = kept;
     for (const face of evicted) await this.discard(face);
     await this.save();
   }

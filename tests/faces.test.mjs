@@ -25,6 +25,7 @@ import {
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
 import { chooseSegment, faceViewBox, widen } from '../plugins/recognise-faces/dist/frames.js';
+import { newestFirst } from '../plugins/recognise-faces/dist/queue.js';
 
 /** Empty outputs for every stride, with one anchor made interesting. */
 function outputsWith(level, index, { cls, obj, bbox, kps }) {
@@ -267,4 +268,66 @@ test('the face view never asks for more picture than there is', () => {
   assert.equal(box.height, 200);
   assert.equal(box.left, 0);
   assert.equal(box.top, 0);
+});
+
+/**
+ * Which forty faces are kept.
+ *
+ * The queue is bounded, and it used to be ordered by the order faces were
+ * added. That held while faces arrived as they happened, and broke the first
+ * time anything scanned stored footage: the scan walks backwards through the
+ * archive, so each face it found went in front of the one before it and the
+ * trim threw away the newest. A scan of a week's events would have left the
+ * forty oldest faces and quietly deleted yesterday's.
+ */
+test('the queue keeps the most recent faces, not the most recently found', () => {
+  const day = 24 * 3600 * 1000;
+  const now = Date.UTC(2026, 11, 7, 12, 0, 0);
+
+  // Found newest-first, as a backwards scan does: each is older than the last.
+  const found = [];
+  for (let i = 0; i < 10; i += 1) {
+    const face = { id: `f${i}`, at: now - i * day };
+    found.push(face);
+  }
+
+  const { kept, evicted } = newestFirst(found, 3);
+  assert.deepEqual(
+    kept.map((f) => f.id),
+    ['f0', 'f1', 'f2'],
+    'today and the two days before it',
+  );
+  assert.equal(evicted.length, 7);
+  // And the evicted ones come back, so their pictures can be deleted.
+  assert.deepEqual(
+    evicted.map((f) => f.id),
+    ['f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9'],
+  );
+});
+
+test('a face found late but seen early does not displace a newer one', () => {
+  const kept = newestFirst(
+    [
+      { id: 'yesterday', at: 2_000 },
+      // Found afterwards by a scan, but from a week ago.
+      { id: 'last-week', at: 1_000 },
+    ],
+    1,
+  );
+  assert.deepEqual(
+    kept.kept.map((f) => f.id),
+    ['yesterday'],
+  );
+});
+
+test('a queue under the cap is reordered and nothing is thrown away', () => {
+  const { kept, evicted } = newestFirst(
+    [{ id: 'old', at: 1 }, { id: 'new', at: 3 }, { id: 'mid', at: 2 }],
+    40,
+  );
+  assert.deepEqual(
+    kept.map((f) => f.id),
+    ['new', 'mid', 'old'],
+  );
+  assert.deepEqual(evicted, []);
 });

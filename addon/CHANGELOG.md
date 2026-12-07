@@ -7,6 +7,18 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.8.1
+
+- Keep the most recent faces, not the most recently found
+
+  The list of faces waiting to be named holds forty. It was ordered by when
+  each face was found, which is the same as when the person was there, right
+  up until something scans old footage — that walks backwards through the
+  archive, so each older face went to the front and the newest were the ones
+  thrown away. Scanning a week would have left the forty oldest faces and
+  deleted yesterday's. A face is now filed under when the person was there,
+  which is also the time the dashboard shows beside it.
+
 ## 1.8.0
 
 - Stop the clip wait from exhausting the heap
