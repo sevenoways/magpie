@@ -77,6 +77,11 @@ export class Recorder {
   /** Per-segment verdict from inspectMp4. A closed segment never changes,
    *  so one check per file is enough for the life of the process. */
   private usable = new Map<string, boolean>();
+
+  /** The last directory listing, and when it was taken. See `orderedNames`. */
+  private names: { at: number; value: string[] } | undefined;
+
+  private namesInFlight: Promise<string[]> | undefined;
   private scanTimer?: NodeJS.Timeout;
 
   constructor(private readonly opts: RecorderOptions) {
@@ -215,39 +220,141 @@ export class Recorder {
   }
 
   /**
-   * Every segment on disk for this camera, oldest first.
+   * Segments on disk for this camera, oldest first.
    *
-   * One readdir, and not one stat. The filename carries the start time and a
-   * segment's footage ends where the next one's begins, so the entire listing
-   * — times, order, which file ffmpeg still has open — falls out of the names
-   * alone.
+   * One readdir, no stats, and — when a range is given — objects built only
+   * for the segments that could overlap it.
    *
-   * This used to stat every file to collect its size, and that was the single
-   * worst thing in Magpie. Node runs filesystem calls on libuv's thread pool,
-   * four threads by default, and the scan below runs every five seconds per
-   * camera. On the installation this was found on — two cameras, three days of
-   * footage on a NAS — that was 32,000 stats over SMB every five seconds, a
-   * pass that cannot finish before the next one starts. The pool stayed full
-   * for as long as Magpie ran, and every other file read in the process queued
-   * behind it forever: the dashboard's own JavaScript never arrived, so the
-   * page sat blank while the API answered in thirty milliseconds, because the
-   * API touches no files. Sizes are now looked up for the one or two segments
-   * about to be recorded, which is the only place a size was ever used.
+   * Both halves of that were paid for in production. The stats went first:
+   * Node runs filesystem calls on libuv's four-thread pool, and statting tens
+   * of thousands of files on a NAS every five seconds kept the pool full for
+   * as long as Magpie ran, so every other file read queued behind the share
+   * and the dashboard never loaded.
+   *
+   * Removing them exposed the allocation underneath. `extractClipWhenReady`
+   * polls this every two seconds for up to eighty seconds per event, and it
+   * was materialising every segment ever recorded each time — 33,613 of them
+   * on the install this was found on. A burst of events put a dozen of those
+   * loops in flight at once, V8 could not collect fast enough, and the process
+   * hit its heap limit and aborted:
+   *
+   *     FATAL ERROR: Reached heap limit Allocation failed
+   *
+   * every twenty minutes, all day, which is why nothing that takes longer than
+   * twenty minutes — a face waiting for its footage, most of all — ever
+   * finished. The stat removal did not cause that; it removed the I/O that had
+   * been accidentally rate-limiting it.
+   *
+   * A clip wants the segments around one moment, so it should pay for those
+   * and not for the archive.
    */
-  async listSegments(): Promise<Segment[]> {
+  async listSegments(range?: { from: number; to: number }): Promise<Segment[]> {
+    const ordered = await this.orderedNames();
+    if (!ordered.length) return [];
+
+    let first = 0;
+    let last = ordered.length - 1;
+    if (range) {
+      // A segment's footage runs from its own start to the next one's, so the
+      // ones that can overlap the window begin at the last segment starting
+      // at or before `from` and end at the last starting at or before `to`.
+      const floor = (target: number): number => {
+        let lo = 0;
+        let hi = ordered.length - 1;
+        let best = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (startOf(ordered[mid]!) <= target) {
+            best = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        return best;
+      };
+      last = floor(range.to);
+      // Every segment starts after the window: nothing covers it.
+      if (last < 0) return [];
+      first = Math.max(0, floor(range.from));
+    }
+
+    const out: Segment[] = [];
+    for (let i = first; i <= last; i += 1) out.push(this.segmentAt(ordered, i));
+    return out;
+  }
+
+  /**
+   * The segment filenames, oldest first.
+   *
+   * Sorted as strings, which is also chronological: the names are
+   * `%Y%m%d-%H%M%S.mp4`, where lexical order is time order. That means
+   * ordering the archive costs a string sort and not one object.
+   *
+   * Held for a second, and shared. Giving `listSegments` a range made each
+   * poll build three segment objects instead of 33,613, but every poll still
+   * read and sorted the whole directory — and when a burst of events had forty
+   * clip loops polling at once, that was forty readdirs of 33,613 entries
+   * every two seconds, on a NAS. Which is the same load that starved the
+   * dashboard in the first place, arriving through a different door.
+   *
+   * A second is safe because of what the callers are doing with it. The clip
+   * loops poll every two seconds, waiting for a new segment to appear; a
+   * listing up to a second old delays that by less than one poll. `scanForNew`
+   * runs every five seconds and announces segments the moment it sees them, so
+   * the same bound applies. Nothing here needs to-the-millisecond truth about
+   * a directory that gains one file every ten seconds.
+   *
+   * Deleting a file invalidates it immediately, because that is the one change
+   * a stale listing could get actively wrong.
+   */
+  private async orderedNames(): Promise<string[]> {
+    const held = this.names;
+    if (held && Date.now() - held.at < NAMES_TTL_MS) return held.value;
+    // One reader at a time: concurrent pollers wait on the same readdir
+    // rather than each starting their own.
+    if (this.namesInFlight) return this.namesInFlight;
+    this.namesInFlight = this.readNames();
+    try {
+      return await this.namesInFlight;
+    } finally {
+      this.namesInFlight = undefined;
+    }
+  }
+
+  private async readNames(): Promise<string[]> {
     let names: string[];
     try {
       names = await readdir(this.segmentDir);
     } catch {
+      // Not cached: a share that has dropped should be asked again, not
+      // remembered as empty for a second.
       return [];
     }
-    const found: Array<{ path: string; startedAt: number }> = [];
-    for (const name of names) {
-      const startedAt = parseSegmentName(name);
-      if (startedAt === null) continue;
-      found.push({ path: path.join(this.segmentDir, name), startedAt });
-    }
-    return withSegmentBounds(found, this.opts.config.segmentSeconds * 1000);
+    const value = names.filter((name) => SEGMENT_NAME_RE.test(name)).sort();
+    this.names = { at: Date.now(), value };
+    return value;
+  }
+
+  /** Forget the held listing. Called after anything is deleted. */
+  private forgetNames(): void {
+    this.names = undefined;
+  }
+
+  /** Build one segment from its place in the ordered names. Only the newest
+   *  of all of them is unfinalised, so the index is taken against the whole
+   *  listing even when the caller wanted a slice of it. */
+  private segmentAt(ordered: string[], i: number): Segment {
+    const name = ordered[i]!;
+    const nextName = ordered[i + 1];
+    const startedAt = startOf(name);
+    const nextStart = nextName === undefined ? undefined : startOf(nextName);
+    return {
+      path: path.join(this.segmentDir, name),
+      startedAt,
+      endsAt: nextStart ?? startedAt + this.opts.config.segmentSeconds * 1000,
+      finalised: nextStart !== undefined,
+    };
   }
 
   /** The segment with its size filled in, or undefined if it has gone. Worth
@@ -288,6 +395,7 @@ export class Recorder {
         await unlink(seg.path);
         this.seen.delete(seg.path);
         this.usable.delete(seg.path);
+        this.forgetNames();
         deleted++;
       } catch (err) {
         this.opts.log.warn(`[rec:${this.opts.cameraId}] could not delete ${seg.path}: ${(err as Error).message}`);
@@ -329,7 +437,9 @@ export class Recorder {
 
     for (;;) {
       if (opts.cancelled?.()) return null;
-      const state = clipReadiness(await this.listSegments(), from, to);
+      // The window's own segments, not the archive: this runs every two
+      // seconds per waiting event.
+      const state = clipReadiness(await this.listSegments({ from, to }), from, to);
       if (state === 'ready') break;
       if (state === 'absent') {
         this.opts.log.warn(
@@ -376,7 +486,7 @@ export class Recorder {
     const from = opts.from - preCapture * 1000;
     const to = opts.to + postCapture * 1000;
 
-    const all = await this.listSegments();
+    const all = await this.listSegments({ from, to });
     const covering = all.filter(
       (seg) => seg.finalised && notEmpty(seg) && seg.startedAt <= to && seg.endsAt >= from,
     );
@@ -537,6 +647,7 @@ export class Recorder {
       await unlink(seg.path);
       this.discarded++;
       this.seen.delete(seg.path);
+      this.forgetNames();
     } catch (err) {
       this.opts.log.debug(
         `[rec:${this.opts.cameraId}] could not remove ${path.basename(seg.path)}: ` +
@@ -569,6 +680,10 @@ const MIN_CLIP_SECONDS = 1;
  *  closed. Cheap — a readdir and a stat per segment — so often enough that a
  *  clip appears promptly, not so often that it is noise. */
 const CLIP_POLL_MS = 2_000;
+
+/** How long a directory listing is reused. Shorter than one clip poll, so no
+ *  caller ever waits an extra round for a segment it could have seen. */
+const NAMES_TTL_MS = 1_000;
 
 /**
  * How long to wait for an open segment to close before cutting anyway.
@@ -630,6 +745,12 @@ function delay(ms: number): Promise<void> {
  * guessed at, from the configured length, and it is the one marked unfinalised
  * so nothing reads it anyway.
  */
+/** A segment's start time from its name. The caller has already checked the
+ *  name matches, so an unparseable one here is a bug, not bad input. */
+function startOf(name: string): number {
+  return parseSegmentName(name) ?? 0;
+}
+
 export function withSegmentBounds(
   found: Array<{ path: string; startedAt: number; size?: number }>,
   fallbackMs: number,

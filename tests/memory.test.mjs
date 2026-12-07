@@ -10,7 +10,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { heapBudgetMb } from '../scripts/heap-budget.mjs';
-import { describeMemory, isUnderPressure, startMemoryWatch } from '../packages/core/dist/memory.js';
+import {
+  considerSample,
+  describeMemory,
+  freshWatchState,
+  isUnderPressure,
+  startMemoryWatch,
+} from '../packages/core/dist/memory.js';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -81,4 +87,89 @@ test('the watch warns rather than whispers when memory is nearly gone', () => {
   // The warning has to say what happens next, because what happens next
   // leaves no log line of its own.
   assert.match(said.warn[0], /without warning/);
+});
+
+/**
+ * Why the watch samples far more often than it speaks.
+ *
+ * It used to do both every ten minutes, and when the heap really did run out
+ * the process lived about twenty minutes per start: two samples, both taken
+ * while the figure was still comfortable. The add-on log said nothing at all
+ * about memory before V8 aborted, and the only evidence that the heap was the
+ * problem was the Supervisor reporting exit code 134.
+ *
+ * The policy is a pure function so it can be driven a sample at a time with a
+ * clock that does what it is told.
+ */
+const calm = { rss: 1, heapUsed: 100, heapLimit: 1000, external: 1 };
+const tight = { rss: 1, heapUsed: 900, heapLimit: 1000, external: 1 };
+
+test('a healthy install is sampled often and reported rarely', () => {
+  let state = freshWatchState();
+  let clock = 0;
+  const spoken = [];
+
+  // Twenty-one samples at thirty seconds: ten minutes and one tick.
+  for (let i = 0; i <= 20; i += 1) {
+    const verdict = considerSample(calm, state, clock);
+    state = verdict.state;
+    if (verdict.level !== 'silent') spoken.push({ at: clock, level: verdict.level });
+    clock += 30_000;
+  }
+
+  // The startup line, then one more as the ten minutes elapse. Not twenty-one.
+  assert.deepEqual(spoken, [
+    { at: 0, level: 'debug' },
+    { at: 600_000, level: 'debug' },
+  ]);
+});
+
+test('a climbing heap is warned about at once, then once a minute', () => {
+  let state = freshWatchState();
+  let clock = 0;
+  const warned = [];
+
+  // Five minutes of calm first, so the ten-minute report is not due: a
+  // crossing must not have to wait for it.
+  for (let i = 0; i < 10; i += 1) {
+    state = considerSample(calm, state, clock).state;
+    clock += 30_000;
+  }
+  assert.equal(clock, 300_000);
+
+  // Then the heap fills, and stays full for five minutes.
+  for (let i = 0; i < 10; i += 1) {
+    const verdict = considerSample(tight, state, clock);
+    state = verdict.state;
+    if (verdict.level === 'warn') warned.push(clock);
+    clock += 30_000;
+  }
+
+  // Immediately, then every minute: six warnings over five minutes, the first
+  // of them the moment pressure appeared rather than at the next report.
+  assert.deepEqual(warned, [300_000, 360_000, 420_000, 480_000, 540_000]);
+  assert.match(
+    considerSample(tight, freshWatchState(), 0).message,
+    /without warning/,
+  );
+});
+
+test('falling back under the limit, then rising again, warns again', () => {
+  let state = freshWatchState();
+  let warnings = 0;
+
+  const show = (snapshot, at) => {
+    const verdict = considerSample(snapshot, state, at);
+    state = verdict.state;
+    if (verdict.level === 'warn') warnings += 1;
+  };
+
+  show(tight, 0);
+  assert.equal(warnings, 1);
+  // A collection brings it back down. Seconds later it is high again — and
+  // that is a new crossing, not a repeat, so it is not held back by the
+  // once-a-minute rule.
+  show(calm, 5_000);
+  show(tight, 10_000);
+  assert.equal(warnings, 2);
 });

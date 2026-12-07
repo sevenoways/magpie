@@ -7,6 +7,22 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.8.0
+
+- Stop the add-on running out of memory and restarting every twenty minutes
+
+  Cutting a clip means waiting for the segment holding the event's last
+  seconds to be closed, and Magpie checked for that every two seconds by
+  listing every segment it had ever recorded — 33,613 of them on the install
+  this was found on. A busy few minutes put dozens of those waits in flight at
+  once and the process hit its memory limit and aborted; Home Assistant's
+  watchdog restarted it, all day. Nothing that takes longer than twenty
+  minutes could finish, which is why faces never appeared: a face waits up to
+  three minutes for its footage and the queue is held in memory. A clip now
+  asks only for the segments around its own moment.
+
+- Say so in the log when memory is filling, while there is still log left
+
 ## 1.7.0
 
 - Stop the footage share starving the dashboard

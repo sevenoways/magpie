@@ -259,3 +259,133 @@ test('a segment handed to the store still carries its size', async () => {
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * Why a listing takes a time range.
+ *
+ * `extractClipWhenReady` polls while it waits for the segment holding an
+ * event's last seconds to close: every two seconds, for up to eighty, per
+ * event. On the install this was written for that meant building an array of
+ * 33,613 segment objects each time, several events at once, and V8 reached its
+ * heap limit and aborted. The Supervisor's watchdog restarted the add-on, the
+ * face pipeline — which holds its queue in memory and waits three minutes for
+ * footage — lost everything it was waiting on, and no face was ever stored.
+ *
+ * So the range is not an optimisation. It is the difference between polling
+ * costing a few objects and costing the whole archive.
+ *
+ * The catch is `finalised`, which is global: a segment is closed because
+ * another one came after it, and the only genuinely open segment is the newest
+ * on disk. A range must not make the last segment *it* returns look open.
+ */
+test('a listing can be asked for one window, and still knows what is open', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-range-'));
+  try {
+    const files = {};
+    // 10:00:00 to 10:04:50, ten seconds apart: thirty segments.
+    for (let i = 0; i < 30; i += 1) {
+      const d = new Date(2026, 11, 1, 10, 0, i * 10);
+      const name =
+        `2026120${1}-${String(d.getHours()).padStart(2, '0')}` +
+        `${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}.mp4`;
+      files[name] = fakeSegment();
+    }
+    const { recorder } = await recorderOn(dir, files);
+
+    const whole = await recorder.listSegments();
+    assert.equal(whole.length, 30);
+
+    // A window inside the middle of the archive.
+    const window = await recorder.listSegments({ from: at(10, 1, 5), to: at(10, 1, 25) });
+    // The one that was open when the window began, through the one that was
+    // open when it ended: 10:01:00, :10, :20.
+    assert.deepEqual(
+      window.map((s) => s.startedAt),
+      [at(10, 1, 0), at(10, 1, 10), at(10, 1, 20)],
+    );
+    // All closed. The segment after each of them exists, even though this
+    // listing did not return it.
+    assert.deepEqual(
+      window.map((s) => s.finalised),
+      [true, true, true],
+    );
+    // Bounds come from the real next segment, not from segmentSeconds.
+    assert.equal(window[0].endsAt, at(10, 1, 10));
+    assert.equal(clipReadiness(window, at(10, 1, 5), at(10, 1, 25)), 'ready');
+
+    // A window running past the end still finds the open segment open, and
+    // asking for it is not the same as asking for everything.
+    const tail = await recorder.listSegments({ from: at(10, 4, 45), to: at(10, 9, 0) });
+    assert.deepEqual(
+      tail.map((s) => s.startedAt),
+      [at(10, 4, 40), at(10, 4, 50)],
+    );
+    assert.deepEqual(
+      tail.map((s) => s.finalised),
+      [true, false],
+    );
+
+    // Before anything was recorded: nothing covers it.
+    const early = await recorder.listSegments({ from: at(9, 0, 0), to: at(9, 30, 0) });
+    assert.equal(early.length, 0);
+    assert.equal(clipReadiness(early, at(9, 0, 0), at(9, 30, 0)), 'absent');
+
+    // A window starting before the first segment but reaching into it gets it.
+    const opening = await recorder.listSegments({ from: at(9, 59, 0), to: at(10, 0, 5) });
+    assert.deepEqual(
+      opening.map((s) => s.startedAt),
+      [at(10, 0, 0)],
+    );
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The held listing, and the one change it must not get wrong.
+ *
+ * `orderedNames` keeps the directory listing for a second so that forty clip
+ * loops polling at once share one readdir instead of each doing their own over
+ * SMB. A listing a second old is harmless when the only change is a file
+ * appearing — the caller is polling anyway. A file *disappearing* is not: a
+ * listing that still names a deleted segment would have retention try to
+ * delete it twice and a clip try to read it. So deletion drops the listing.
+ */
+test('deleting a segment is visible to the next listing at once', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-forget-'));
+  try {
+    const old = new Date(Date.now() - 40 * 24 * 3600 * 1000);
+    const stamp = (d) =>
+      `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}` +
+      `${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}` +
+      `${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}.mp4`;
+    // Two old ones, because a segment ends where the next begins: an old
+    // segment followed only by a new one is reckoned to run until today.
+    const ancient = stamp(old);
+    const ancientNext = stamp(new Date(old.getTime() + 10_000));
+    const now = stamp(new Date());
+
+    const { recorder } = await recorderOn(dir, {
+      [ancient]: fakeSegment(),
+      [ancientNext]: fakeSegment(),
+      [now]: fakeSegment(),
+    });
+
+    // Warms the listing, so what follows is the stale-cache case and not a
+    // cold one.
+    assert.equal((await recorder.listSegments()).length, 3);
+
+    // Forty days old, against a three-day retention: it goes.
+    const deleted = await recorder.enforceRetention([]);
+    assert.equal(deleted, 1);
+
+    // Immediately, with no wait for the second to elapse.
+    const left = await recorder.listSegments();
+    assert.deepEqual(
+      left.map((s) => path.basename(s.path)),
+      [ancientNext, now],
+    );
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
