@@ -11,24 +11,9 @@ at the time.
 
 - Let the number of faces kept for naming be set
 
-  `maxUnknown` in the plugin's settings, default 40 as before, ceiling 2000.
-  Worth raising before scanning stored footage, which can turn up far more
-  strangers at once than a day of live detection does. It is a disk budget as
-  much as a list length — two pictures are kept per face — so it is still
-  bounded, and a value that makes no sense falls back to the default with a
-  line in the log rather than stopping face recognition from loading.
-
 ## 1.8.1
 
 - Keep the most recent faces, not the most recently found
-
-  The list of faces waiting to be named holds forty. It was ordered by when
-  each face was found, which is the same as when the person was there, right
-  up until something scans old footage — that walks backwards through the
-  archive, so each older face went to the front and the newest were the ones
-  thrown away. Scanning a week would have left the forty oldest faces and
-  deleted yesterday's. A face is now filed under when the person was there,
-  which is also the time the dashboard shows beside it.
 
 ## 1.8.0
 
