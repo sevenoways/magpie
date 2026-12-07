@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
 import { cropPerson, faceViewBox, findSegment, type Box } from './frames.js';
-import { newestFirst } from './queue.js';
+import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
   bestMatch,
@@ -36,6 +36,15 @@ interface FaceSettings {
   threshold?: number;
   /** Lowest detection confidence to consider a face at all. */
   minScore?: number;
+  /**
+   * How many unnamed faces to keep.
+   *
+   * Worth raising before scanning stored footage, which can turn up far more
+   * strangers at once than a day of live detection does, and worth putting
+   * back afterwards: the cap is enforced every time a face is added, so a
+   * list that has grown past a lowered cap is trimmed on the next detection.
+   */
+  maxUnknown?: number;
 }
 
 interface UnknownFace {
@@ -72,8 +81,6 @@ interface Store {
   people: Person[];
   unknown: UnknownFace[];
 }
-
-const MAX_UNKNOWN = 40;
 
 /** Events held while their footage is written. A busy street should not be
  *  able to grow this without bound. */
@@ -117,6 +124,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private storePath = '';
   private storageDir = '';
   private settings: FaceSettings = {};
+
+  /** Resolved once at load, so a bad value is complained about once rather
+   *  than on every face. */
+  private maxUnknown = DEFAULT_MAX_UNKNOWN;
   private host?: PluginHost;
   private unsubscribe: Array<() => void> = [];
   private scan?: { done: number; total: number; found: number };
@@ -127,6 +138,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     this.host = host;
     this.settings = host.settings as FaceSettings;
     this.storageDir = host.storageDir;
+    this.maxUnknown = capFromSettings(this.settings.maxUnknown, (why) => host.log.warn(why));
     this.storePath = path.join(host.storageDir, 'people.json');
 
     this.registerRoutes(host);
@@ -477,7 +489,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       image: file,
       ...(sceneWritten ? { scene } : {}),
     });
-    const { kept, evicted } = newestFirst(this.store.unknown, MAX_UNKNOWN);
+    const { kept, evicted } = newestFirst(this.store.unknown, this.maxUnknown);
     this.store.unknown = kept;
     for (const face of evicted) await this.discard(face);
     await this.save();
@@ -510,6 +522,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         enabled: this.settings.enabled === true,
         ready: Boolean(this.recogniser?.ready),
         scanning: this.scan,
+        // So that "why are there only forty?" can be answered by looking,
+        // rather than by reading the source.
+        maxUnknown: this.maxUnknown,
         people: this.store.people.map((person) => ({
           id: person.id,
           name: person.name,

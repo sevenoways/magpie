@@ -33,3 +33,45 @@ export function newestFirst<T extends Queued>(faces: T[], max: number): Trimmed<
   const ordered = [...faces].sort((a, b) => b.at - a.at);
   return { kept: ordered.slice(0, max), evicted: ordered.slice(max) };
 }
+
+/** The default cap. Forty is about as many strangers as anyone will work
+ *  through in one sitting. */
+export const DEFAULT_MAX_UNKNOWN = 40;
+
+/**
+ * The hard ceiling on the configured cap.
+ *
+ * Two jpegs are kept per face — the crop and the scene it came from — so a
+ * cap is a disk budget as much as a list length. Two thousand is generous for
+ * going back over an archive and still bounded, which is the point of having
+ * a cap at all.
+ */
+export const MAX_MAX_UNKNOWN = 2_000;
+
+/**
+ * Read the cap out of plugin settings.
+ *
+ * Anything unusable falls back to the default rather than failing to load:
+ * a typo in a config file should not cost somebody their face recognition.
+ * `onBad` is how the caller says so in the log.
+ */
+export function capFromSettings(
+  value: unknown,
+  onBad?: (why: string) => void,
+): number {
+  if (value === undefined) return DEFAULT_MAX_UNKNOWN;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    onBad?.(`max_unknown must be a number; ignoring ${JSON.stringify(value)}`);
+    return DEFAULT_MAX_UNKNOWN;
+  }
+  const whole = Math.floor(value);
+  if (whole < 1) {
+    onBad?.(`max_unknown must be at least 1; ignoring ${value}`);
+    return DEFAULT_MAX_UNKNOWN;
+  }
+  if (whole > MAX_MAX_UNKNOWN) {
+    onBad?.(`max_unknown is capped at ${MAX_MAX_UNKNOWN}; using that instead of ${value}`);
+    return MAX_MAX_UNKNOWN;
+  }
+  return whole;
+}

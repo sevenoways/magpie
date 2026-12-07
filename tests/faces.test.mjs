@@ -25,7 +25,12 @@ import {
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
 import { chooseSegment, faceViewBox, widen } from '../plugins/recognise-faces/dist/frames.js';
-import { newestFirst } from '../plugins/recognise-faces/dist/queue.js';
+import {
+  capFromSettings,
+  DEFAULT_MAX_UNKNOWN,
+  MAX_MAX_UNKNOWN,
+  newestFirst,
+} from '../plugins/recognise-faces/dist/queue.js';
 
 /** Empty outputs for every stride, with one anchor made interesting. */
 function outputsWith(level, index, { cls, obj, bbox, kps }) {
@@ -330,4 +335,31 @@ test('a queue under the cap is reordered and nothing is thrown away', () => {
     ['new', 'mid', 'old'],
   );
   assert.deepEqual(evicted, []);
+});
+
+/**
+ * The cap is a disk budget, so a bad value must not be taken at face value
+ * and must not stop face recognition loading either.
+ */
+test('the cap is read from settings, within reason', () => {
+  assert.equal(capFromSettings(undefined), DEFAULT_MAX_UNKNOWN);
+  assert.equal(capFromSettings(500), 500);
+  assert.equal(capFromSettings(1), 1);
+  // Whole faces only.
+  assert.equal(capFromSettings(12.7), 12);
+
+  const complaints = [];
+  const say = (why) => complaints.push(why);
+  // Nonsense falls back rather than failing to load: a typo in a config file
+  // should not cost somebody their face recognition.
+  assert.equal(capFromSettings('lots', say), DEFAULT_MAX_UNKNOWN);
+  assert.equal(capFromSettings(0, say), DEFAULT_MAX_UNKNOWN);
+  assert.equal(capFromSettings(-5, say), DEFAULT_MAX_UNKNOWN);
+  assert.equal(capFromSettings(Number.NaN, say), DEFAULT_MAX_UNKNOWN);
+  assert.equal(complaints.length, 4, 'and says so, once each');
+
+  // Still bounded, because two jpegs are kept per face.
+  const clamped = [];
+  assert.equal(capFromSettings(1e9, (w) => clamped.push(w)), MAX_MAX_UNKNOWN);
+  assert.equal(clamped.length, 1);
 });

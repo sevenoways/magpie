@@ -191,10 +191,20 @@ Settings worth knowing:
 | `enabled` | Off unless `true`. |
 | `threshold` | How alike two faces must be to count as the same person. Default 0.45. Lower names more people and names some of them wrongly. |
 | `minScore` | How sure the detector must be that something is a face at all. Default 0.6. |
+| `maxUnknown` | How many unnamed faces to keep. Default 40, ceiling 2000. |
 
 The threshold deliberately sits above the model's own benchmark figure of
 0.363, because greeting a stranger by a household member's name is worse than
 saying nothing.
+
+`maxUnknown` is a disk budget as much as a list length: two pictures are kept
+per face, the crop and the scene it came from. Forty is about as many
+strangers as anyone will work through in one sitting, which is why it is the
+default. Raising it is worth doing before scanning stored footage, because a
+scan can turn up more faces at once than a day of live detection does — and
+worth putting back afterwards, since the cap applies every time a face is
+added, so a list that has grown past a lowered cap is trimmed on the next
+detection rather than at some later tidy-up.
 
 ## What does not work yet
 
