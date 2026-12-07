@@ -3,6 +3,7 @@ import { mkdir, open, readdir, stat, unlink, writeFile, rm } from 'node:fs/promi
 import path from 'node:path';
 import type { Logger, RecordConfig } from '@magpie/sdk';
 import { SupervisedFfmpeg, recordStreamArgs } from './ffmpeg.js';
+import { WindowIndex } from './windows.js';
 
 /** Segment filenames are written by ffmpeg's strftime and parsed back to get a
  *  start time. Keeping the timestamp in the name means segment discovery needs
@@ -382,13 +383,31 @@ export class Recorder {
     const eventCutoff = now - retainEventDays * 86_400_000;
     let deleted = 0;
 
+    // Built once, searched per segment. See WindowIndex for why this is not
+    // the obvious `windows.some(...)` any more.
+    const windows = new WindowIndex(eventWindows);
+
+    let since = Date.now();
     for (const seg of await this.listSegments()) {
+      // Breathe.
+      //
+      // Most segments are inside their retention and take the `continue`
+      // below, which has nothing to await, so a long archive used to run the
+      // whole sweep without once letting the event loop turn. The HTTP server
+      // could not accept a connection and timers did not fire for as long as
+      // it took. Yielding on a clock rather than a count keeps that bounded
+      // whatever the machine's speed.
+      if (Date.now() - since >= SWEEP_SLICE_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        since = Date.now();
+      }
+
       // seg.endsAt, not the configured length: under-estimating where a
       // segment ends means a segment that really does contain event footage
       // looks like ordinary footage and gets the short retention. That is
       // silent data loss of exactly the footage worth keeping.
       const segEnd = seg.endsAt;
-      const overlapsEvent = eventWindows.some((w) => w.from <= segEnd && w.to >= seg.startedAt);
+      const overlapsEvent = windows.overlaps(seg.startedAt, segEnd);
       const cutoff = overlapsEvent ? eventCutoff : plainCutoff;
       if (segEnd >= cutoff) continue;
       try {
@@ -684,6 +703,10 @@ const CLIP_POLL_MS = 2_000;
 /** How long a directory listing is reused. Shorter than one clip poll, so no
  *  caller ever waits an extra round for a segment it could have seen. */
 const NAMES_TTL_MS = 1_000;
+
+/** How long the retention sweep may run before giving the event loop a turn.
+ *  Short enough that an HTTP request never waits noticeably on it. */
+const SWEEP_SLICE_MS = 20;
 
 /**
  * How long to wait for an open segment to close before cutting anyway.
