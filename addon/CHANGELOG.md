@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.12.0
+
+- Magpie 1.12.0
+
 ## 1.11.0
 
+- Say which collection grew, and why a file could not be read
 - Stop the retention sweep freezing the process
 
 ## 1.10.0
