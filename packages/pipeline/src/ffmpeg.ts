@@ -46,7 +46,12 @@ export class SupervisedFfmpeg extends EventEmitter {
   start(): void {
     if (this.stopped || this.child) return;
     const { ffmpegPath, args, log, scope } = this.opts;
-    log.debug(`[${scope}] ffmpeg ${args.join(' ')}`);
+    // Redacted, like the stderr tail below. ffmpeg's own error messages were
+    // taught not to publish the camera's password; the command line that
+    // produced them was not, and it prints the same URL verbatim. The INFO
+    // line naming the stream redacts it, so the log carried both forms of the
+    // same URL, one of them with the password in it.
+    log.debug(redactSecrets(`[${scope}] ffmpeg ${args.join(' ')}`));
 
     let child: ReadOnlyChild;
     try {

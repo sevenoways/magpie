@@ -17,7 +17,12 @@ import {
   clipWaitMs,
   mp4IsComplete,
 } from '../packages/pipeline/dist/recorder.js';
-import { isFileSource, detectStreamArgs, redactSecrets } from '../packages/pipeline/dist/ffmpeg.js';
+import {
+  isFileSource,
+  detectStreamArgs,
+  redactSecrets,
+  SupervisedFfmpeg,
+} from '../packages/pipeline/dist/ffmpeg.js';
 import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx/dist/yolo.js';
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
 import { redactOptions } from '../packages/core/dist/api.js';
@@ -921,4 +926,46 @@ test('credentials never reach the log, however ffmpeg phrases it', () => {
   assert.ok(!redactSecrets('rtsp://user:p%40ss%2Fword@host/x').includes('p%40ss'));
   // And text with no credentials is returned unchanged.
   assert.equal(redactSecrets('rtsp://192.168.1.2:554/x'), 'rtsp://192.168.1.2:554/x');
+});
+
+/**
+ * The command line is a copy of the URL too.
+ *
+ * ffmpeg's own error output was taught not to publish the camera's password.
+ * The line that logs the arguments it was started with was not, and it prints
+ * the same RTSP URL verbatim — so the add-on log carried the stream URL twice,
+ * redacted on the INFO line naming it and in full on the DEBUG line below.
+ * A log people are asked to download and paste into a forum post.
+ */
+test('the logged ffmpeg command line carries no password', async () => {
+  const lines = [];
+  const log = {
+    debug: (m) => lines.push(m),
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+  };
+  const url = 'rtsp://viewer:hunter2@192.168.1.2:554/Preview_01_main';
+  const ffmpeg = new SupervisedFfmpeg({
+    // Nothing is spawned successfully here; the argument line is logged
+    // before the spawn is attempted, which is the whole point.
+    ffmpegPath: 'magpie-no-such-ffmpeg',
+    args: ['-i', url, '-f', 'null', '-'],
+    log,
+    scope: 'test',
+  });
+  ffmpeg.on('error', () => {});
+  ffmpeg.start();
+  // Stopping a child that never started is platform-dependent and beside the
+  // point; the line under test was written before the spawn was attempted.
+  try {
+    ffmpeg.stop();
+  } catch {
+    // Nothing to stop.
+  }
+
+  const command = lines.find((m) => m.includes('ffmpeg '));
+  assert.ok(command, 'the command line is still logged');
+  assert.ok(!command.includes('hunter2'), 'the password is not in it');
+  assert.ok(command.includes('//***:***@192.168.1.2:554/Preview_01_main'));
 });
