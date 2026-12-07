@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.13.1
+
+- Stop the ffmpeg command line publishing the camera password
+
 ## 1.13.0
 
 - Read the segment directory once per scan, not once per event
