@@ -141,16 +141,32 @@ export function startMemoryWatch(opts: {
   intervalMs?: number;
   read?: () => MemorySnapshot;
   now?: () => number;
+  /** Sizes of the collections the process keeps, appended to each report.
+   *  A figure for the heap says there is a problem; this says where. */
+  counts?: () => Record<string, number>;
 }): () => void {
   const read = opts.read ?? readMemory;
   const now = opts.now ?? Date.now;
   let state = freshWatchState();
 
+  const describeCounts = (): string => {
+    if (!opts.counts) return '';
+    try {
+      const entries = Object.entries(opts.counts());
+      if (!entries.length) return '';
+      return ` — ${entries.map(([k, v]) => `${k} ${v}`).join(', ')}`;
+    } catch {
+      // Instrumentation must never be the thing that breaks the process it
+      // is instrumenting.
+      return '';
+    }
+  };
+
   const sample = (): void => {
     const verdict = considerSample(read(), state, now());
     state = verdict.state;
-    if (verdict.level === 'warn') opts.log.warn(verdict.message!);
-    else if (verdict.level === 'debug') opts.log.debug(verdict.message!);
+    if (verdict.level === 'warn') opts.log.warn(verdict.message! + describeCounts());
+    else if (verdict.level === 'debug') opts.log.debug(verdict.message! + describeCounts());
   };
 
   sample();

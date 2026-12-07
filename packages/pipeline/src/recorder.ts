@@ -220,6 +220,15 @@ export class Recorder {
     return checked;
   }
 
+  /** Sizes of what this recorder remembers, for the memory line. */
+  debugCounts(): Record<string, number> {
+    return {
+      seen: this.seen.size,
+      usable: this.usable.size,
+      namesHeld: this.names?.value.length ?? 0,
+    };
+  }
+
   /**
    * Segments on disk for this camera, oldest first.
    *
@@ -639,17 +648,29 @@ export class Recorder {
     const cached = this.usable.get(seg.path);
     if (cached !== undefined) return cached;
 
-    const verdict = await inspectMp4(seg.path);
+    const { verdict, reason } = await examineMp4(seg.path);
     if (verdict === 'complete') {
       this.usable.set(seg.path, true);
       return true;
     }
     if (verdict === 'unknown') {
+      if (reason === 'ENOENT') {
+        // Not a storage failure: the file is gone. Something removed it
+        // between the directory listing and the open — retention, most
+        // likely. Asking again every pass for a file that no longer exists is
+        // how the log filled with thousands of identical lines, so it is
+        // remembered as unusable and forgotten as seen.
+        this.usable.set(seg.path, false);
+        this.seen.delete(seg.path);
+        this.forgetNames();
+        return false;
+      }
       // Storage said no. Not a verdict on the file, and emphatically not a
       // reason to delete it — nothing is cached either, so it is asked again
       // once the disk is answering.
       this.opts.log.debug(
-        `[rec:${this.opts.cameraId}] could not read ${path.basename(seg.path)}; leaving it alone`,
+        `[rec:${this.opts.cameraId}] could not read ${path.basename(seg.path)} ` +
+          `(${reason}); leaving it alone`,
       );
       return false;
     }
@@ -866,14 +887,36 @@ export async function mp4DurationSeconds(file: string): Promise<number | null> {
  */
 export type Mp4Verdict = 'complete' | 'truncated' | 'unknown';
 
-export async function inspectMp4(file: string): Promise<Mp4Verdict> {
+/**
+ * The verdict, and — when there isn't one — why not.
+ *
+ * `unknown` used to be the whole answer, and the log line it produced said
+ * only "could not read X.mp4; leaving it alone". On the Pi that line appeared
+ * thousands of times over, and it was impossible to tell from it whether the
+ * share had gone away, the file had been deleted underneath us, or the process
+ * had run out of file descriptors — three problems with nothing in common
+ * except that this code cannot read a file. The reason costs one string.
+ */
+export interface Mp4Examination {
+  verdict: Mp4Verdict;
+  /** errno code where there is one (ENOENT, EMFILE, ETIMEDOUT…), else the
+   *  message. Only set when the verdict is `unknown`. */
+  reason?: string;
+}
+
+function whyNot(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code ?? (err as Error | undefined)?.message ?? 'no reason given';
+}
+
+export async function examineMp4(file: string): Promise<Mp4Examination> {
   let handle;
   try {
     handle = await open(file, 'r');
-  } catch {
+  } catch (err) {
     // Could not even open it. Says nothing about the file: a NAS that
     // unmounted answers exactly this way for footage that is perfectly fine.
-    return 'unknown';
+    return { verdict: 'unknown', reason: whyNot(err) };
   }
   try {
     const { size: fileSize } = await handle.stat();
@@ -882,31 +925,35 @@ export async function inspectMp4(file: string): Promise<Mp4Verdict> {
     let sawMoov = false;
     while (offset + 8 <= fileSize) {
       const { bytesRead } = await handle.read(header, 0, 16, offset);
-      if (bytesRead < 8) return 'truncated';
+      if (bytesRead < 8) return { verdict: 'truncated' };
       const type = header.toString('latin1', 4, 8);
       if (type === 'moov') sawMoov = true;
       let boxSize = header.readUInt32BE(0);
       if (boxSize === 1) {
         // A 32-bit size of 1 means the real size is the 64-bit field that
         // follows the type.
-        if (bytesRead < 16) return 'truncated';
+        if (bytesRead < 16) return { verdict: 'truncated' };
         boxSize = Number(header.readBigUInt64BE(8));
       } else if (boxSize === 0) {
         // Legal only for the last box, and means "to the end of the file".
-        return sawMoov ? 'complete' : 'truncated';
+        return { verdict: sawMoov ? 'complete' : 'truncated' };
       }
-      if (boxSize < 8) return 'truncated';
+      if (boxSize < 8) return { verdict: 'truncated' };
       offset += boxSize;
     }
     // Landing exactly on the end means no box claimed more bytes than exist,
     // which is what being cut off mid-write looks like.
-    return sawMoov && offset === fileSize ? 'complete' : 'truncated';
-  } catch {
+    return { verdict: sawMoov && offset === fileSize ? 'complete' : 'truncated' };
+  } catch (err) {
     // A read that failed partway is a storage problem, not a verdict.
-    return 'unknown';
+    return { verdict: 'unknown', reason: whyNot(err) };
   } finally {
     await handle?.close();
   }
+}
+
+export async function inspectMp4(file: string): Promise<Mp4Verdict> {
+  return (await examineMp4(file)).verdict;
 }
 
 export async function mp4IsComplete(file: string): Promise<boolean> {

@@ -20,6 +20,7 @@ import fsp from 'node:fs/promises';
 import {
   Recorder,
   clipReadiness,
+  examineMp4,
   inspectMp4,
   mp4IsComplete,
 } from '../packages/pipeline/dist/recorder.js';
@@ -385,6 +386,71 @@ test('deleting a segment is visible to the next listing at once', async () => {
       left.map((s) => path.basename(s.path)),
       [ancientNext, now],
     );
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Why it could not be read.
+ *
+ * The Pi's log carried thousands of "could not read X.mp4; leaving it alone"
+ * lines and not one word about the cause. A share that has gone away, a file
+ * deleted underneath us and a process out of descriptors all produced that
+ * same sentence, and they want three different responses.
+ */
+test('an unreadable segment says which failure it was', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-why-'));
+  try {
+    const gone = await examineMp4(path.join(dir, 'gone.mp4'));
+    assert.equal(gone.verdict, 'unknown');
+    assert.equal(gone.reason, 'ENOENT');
+
+    // A verdict reached by actually reading the boxes carries no reason,
+    // because there is nothing to explain.
+    const whole = path.join(dir, 'whole.mp4');
+    await fsp.writeFile(whole, fakeSegment());
+    assert.deepEqual(await examineMp4(whole), { verdict: 'complete' });
+    assert.equal(await inspectMp4(whole), 'complete');
+
+    const cut = path.join(dir, 'cut.mp4');
+    await fsp.writeFile(cut, fakeSegment().subarray(0, 2048));
+    assert.deepEqual(await examineMp4(cut), { verdict: 'truncated' });
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A segment that is gone is not a segment that cannot be read.
+ *
+ * Both arrive as `unknown`, and treating them alike meant a file retention had
+ * already deleted was re-opened, failed and logged on every pass, forever —
+ * which is what filled the add-on log and pushed everything else out of it.
+ */
+test('a segment that vanished is forgotten rather than asked about forever', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-vanished-'));
+  try {
+    const { recorder, segmentDir } = await recorderOn(dir, {
+      '20251101-100000.mp4': fakeSegment(),
+      '20251101-100010.mp4': fakeSegment(),
+      // The newest is the one ffmpeg still has open, so it is never judged.
+      '20251101-100020.mp4': fakeSegment(),
+    });
+    assert.equal(await recorder.sweepUnreadable(5_000), 2);
+    assert.equal(recorder.debugCounts().usable, 2);
+
+    // A second recorder on the same directory starts with no verdicts, and
+    // one of the files is taken away the way retention takes it.
+    await fsp.rm(path.join(segmentDir, '20251101-100000.mp4'));
+    const lines = [];
+    const { recorder: second } = await recorderOn(dir, {});
+    second.opts.log = { ...quiet, debug: (m) => lines.push(m) };
+    await second.sweepUnreadable(5_000);
+
+    // Nothing is complained about: the survivor is readable, and the one that
+    // is gone is written off silently rather than asked about again.
+    assert.deepEqual(lines.filter((m) => m.includes('could not read')), []);
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }

@@ -359,6 +359,20 @@ export class CameraWorker extends EventEmitter {
     };
   }
 
+  /**
+   * Sizes of everything this worker keeps, for the memory line.
+   *
+   * Added while hunting a heap that grew 24 MB a minute with nothing in the
+   * log to say what was in it. Counting is cheap; guessing was not.
+   */
+  debugCounts(): Record<string, number> {
+    return {
+      openEvents: this.openEvents.size,
+      tracks: this.tracker.size,
+      ...(this.recorder ? this.recorder.debugCounts() : {}),
+    };
+  }
+
   getRecorder(): Recorder | undefined {
     return this.recorder;
   }

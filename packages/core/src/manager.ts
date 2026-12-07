@@ -235,6 +235,17 @@ export class CameraManager {
    * footage overlapping an event. Event rows and their clips are pruned on the
    * longer clock so the timeline never shows an event whose video is gone.
    */
+  /** Every worker's counts, flattened and summed, for the memory line. */
+  debugCounts(): Record<string, number> {
+    const total: Record<string, number> = {};
+    for (const worker of this.workers.values()) {
+      for (const [key, value] of Object.entries(worker.debugCounts())) {
+        total[key] = (total[key] ?? 0) + value;
+      }
+    }
+    return total;
+  }
+
   async runRetention(): Promise<void> {
     const { config, store, log } = this.opts;
     const windows = store.eventWindows(

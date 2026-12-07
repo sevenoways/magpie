@@ -196,3 +196,58 @@ test('falling back under the limit, then rising again, warns again', () => {
   show(tight, 10_000);
   assert.equal(warnings, 2);
 });
+
+/**
+ * The counts on the memory line.
+ *
+ * Added because two memory lines ten minutes apart said the heap had grown
+ * 241 MB and gave no hint where it had gone. A figure for the heap says there
+ * is a problem; naming the collection that holds it is what ends the hunt.
+ */
+const healthy = {
+  rss: 400 * 1024 * 1024,
+  heapUsed: 100 * 1024 * 1024,
+  heapLimit: 998 * 1024 * 1024,
+  external: 40 * 1024 * 1024,
+};
+
+function captureOneLine(opts) {
+  const lines = [];
+  const log = {
+    debug: (m) => lines.push(['debug', m]),
+    warn: (m) => lines.push(['warn', m]),
+    info: () => {},
+    error: () => {},
+  };
+  // The watch samples once on the way in, which is the line under test. The
+  // interval is unreffed and cleared immediately so nothing else fires.
+  startMemoryWatch({ log, read: () => healthy, now: () => 0, ...opts })();
+  assert.equal(lines.length, 1);
+  return lines[0];
+}
+
+test('the memory line names the collections it was given', () => {
+  const [level, message] = captureOneLine({
+    counts: () => ({ openEvents: 3, tracks: 7, seen: 34018 }),
+  });
+  assert.equal(level, 'debug');
+  assert.match(message, /heap 100 MB/);
+  assert.match(message, /openEvents 3, tracks 7, seen 34018$/);
+});
+
+test('no counts leaves the line exactly as it was', () => {
+  const [, withNone] = captureOneLine({});
+  const [, withEmpty] = captureOneLine({ counts: () => ({}) });
+  assert.equal(withEmpty, withNone);
+  assert.equal(withNone, describeMemory(healthy));
+});
+
+test('instrumentation that throws does not cost us the memory figure', () => {
+  const [level, message] = captureOneLine({
+    counts: () => {
+      throw new Error('a worker was replaced mid-sample');
+    },
+  });
+  assert.equal(level, 'debug');
+  assert.equal(message, describeMemory(healthy));
+});

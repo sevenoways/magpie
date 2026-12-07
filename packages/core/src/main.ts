@@ -217,7 +217,7 @@ async function main(): Promise<void> {
 
   // Says where memory stands while Magpie can still say anything. An
   // out-of-memory kill arrives as SIGKILL and leaves no trace in this log.
-  const stopMemoryWatch = startMemoryWatch({ log: logger });
+  const stopMemoryWatch = startMemoryWatch({ log: logger, counts: () => cameras.debugCounts() });
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {

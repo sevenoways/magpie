@@ -64,6 +64,11 @@ export interface TrackerOptions {
  */
 export class ObjectTracker {
   private tracks: Track[] = [];
+
+  /** How many tracks are alive, for the memory line. */
+  get size(): number {
+    return this.tracks.length;
+  }
   private readonly minHits: number;
   private readonly minArea: number;
   private zones: Zone[];
