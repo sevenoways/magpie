@@ -9,24 +9,7 @@ at the time.
 
 ## 1.10.0
 
-- Stop the Raspberry Pi aborting every two minutes, for now
-
-  This is a stopgap, not a fix. Magpie was given an eighth of the machine's
-  memory on the reasoning that it holds very little and only needs room for
-  garbage between collections. That reasoning was wrong: a full collection on
-  a 33,613-segment install recovered two megabytes out of four hundred and
-  ninety, which means that memory is in use by something. Finding out what is
-  a separate job, in progress. Until then the budget is a quarter of the
-  machine rather than an eighth, which is still a long way below the 1.9 GB
-  that once got Magpie killed by the kernel.
-
-- `heap_mb` and `max_unknown` in the add-on configuration
-
-  The first so that an abort loop can be ridden out without waiting for a
-  release; 0 means work it out from the machine. The second is how many
-  unnamed faces to keep, which is worth raising before scanning stored
-  footage. Both were previously only reachable by editing a file that neither
-  the dashboard nor the File editor can see.
+- Give the heap room while the real bug is found
 
 ## 1.9.0
 
