@@ -79,6 +79,22 @@ async function main(): Promise<void> {
     config.plugins['recognise-faces'] = existing;
   }
 
+  // How many unnamed faces to keep, for the same reason as the switch above:
+  // it is worth changing before scanning stored footage, and nobody is going
+  // to reach config.yaml to do it.
+  const maxUnknown = process.env.MAGPIE_MAX_UNKNOWN;
+  if (maxUnknown) {
+    const faces = Number(maxUnknown);
+    if (Number.isInteger(faces) && faces > 0) {
+      config.plugins['recognise-faces'] = {
+        ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>),
+        maxUnknown: faces,
+      };
+    } else {
+      logger.warn(`ignoring MAGPIE_MAX_UNKNOWN=${maxUnknown}: expected a whole number of faces`);
+    }
+  }
+
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.

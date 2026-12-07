@@ -60,6 +60,7 @@ export MAGPIE_DB_DIR=/data
 export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
+export MAGPIE_MAX_UNKNOWN="$(bashio::config 'max_unknown')"
 
 cd /app
 
@@ -72,7 +73,7 @@ cd /app
 # 1.9 GB, the kernel's out-of-memory killer chose the biggest process on the
 # box, and the Supervisor restarted Magpie. The add-on log said only "Killed".
 # Told how much it may use, V8 collects within it and the figure stays flat.
-HEAP_MB="$(node /app/scripts/heap-budget.mjs 2>/dev/null || echo 384)"
+HEAP_MB="$(node /app/scripts/heap-budget.mjs "$(bashio::config 'heap_mb')" 2>/dev/null || echo 384)"
 
 # Room for slow storage.
 #

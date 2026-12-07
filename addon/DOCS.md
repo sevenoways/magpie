@@ -117,6 +117,8 @@ cameras:
 | `log_level` | `debug` when a camera will not connect — it logs the exact ffmpeg invocation. |
 | `retain_days` | How long all footage is kept. The setting that decides whether your disk fills. |
 | `retain_event_days` | How long footage overlapping a detection is kept. Cheap, because it is a small fraction of the whole. |
+| `max_unknown` | How many unnamed faces to keep. Default 40, ceiling 2000. Worth raising before scanning stored footage. |
+| `heap_mb` | Megabytes of heap Magpie may use. 0 works it out from the machine. Raise it only to ride out a "Reached heap limit" abort loop, which is a bug worth reporting rather than configuring around. |
 
 Two channels of a 5120×1920 recorder wrote about **4 GB an hour** on the
 machine this was tested against — roughly 100 GB a day. Three days of that does

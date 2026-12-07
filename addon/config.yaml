@@ -69,9 +69,22 @@ options:
   # person rather than that a person builds a list including visitors and
   # passers-by who never agreed to be in it.
   face_recognition: false
+  # How many unnamed faces to keep. Here rather than only in config.yaml for
+  # the same reason as retention: it is a disk budget — the crop and the wider
+  # scene are both kept per face — and it is worth raising before scanning
+  # stored footage, which turns up far more strangers at once than a day of
+  # live detection does.
+  max_unknown: 40
+  # Megabytes of heap V8 may use. 0 means work it out from how much memory the
+  # machine has, which is the right answer unless Magpie is aborting with
+  # "Reached heap limit" — then raise it to buy time, and say so, because that
+  # is a bug and not a configuration problem.
+  heap_mb: 0
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
   retain_days: int(1,365)
   retain_event_days: int(1,3650)
   face_recognition: bool
+  max_unknown: int(1,2000)
+  heap_mb: int(0,4096)

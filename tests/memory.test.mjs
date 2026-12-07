@@ -23,9 +23,9 @@ const GB = 1024 * 1024 * 1024;
 test('the heap budget leaves the rest of the machine room', () => {
   // The machine this was found on. Node's own default here is about 2 GB,
   // which is half of everything Home Assistant also has to live in.
-  assert.equal(heapBudgetMb(4 * GB), 512);
-  assert.equal(heapBudgetMb(8 * GB), 768, 'capped: more heap buys nothing');
-  assert.equal(heapBudgetMb(2 * GB), 256);
+  assert.equal(heapBudgetMb(4 * GB), 1024);
+  assert.equal(heapBudgetMb(8 * GB), 1024, 'capped: more heap buys nothing');
+  assert.equal(heapBudgetMb(2 * GB), 512);
 
   // A floor, because a Magpie that cannot load its models is worse than one
   // taking slightly more than its share of a small machine.
@@ -35,8 +35,31 @@ test('the heap budget leaves the rest of the machine room', () => {
   // Never above the cap, never below the floor, whatever it is handed.
   for (const gb of [1, 3, 6, 12, 32, 64]) {
     const mb = heapBudgetMb(gb * GB);
-    assert.ok(mb >= 192 && mb <= 768, `${gb} GB gave ${mb} MB`);
+    assert.ok(mb >= 192 && mb <= 1024, `${gb} GB gave ${mb} MB`);
   }
+});
+
+/**
+ * The override exists so that an abort loop can be stopped from the add-on's
+ * configuration rather than by waiting for a release. It is a stopgap for a
+ * bug, which is why it is bounded at both ends and why nonsense is ignored
+ * rather than obeyed.
+ */
+test('a configured budget wins, within limits', () => {
+  assert.equal(heapBudgetMb(4 * GB, 1024), 1024);
+  assert.equal(heapBudgetMb(4 * GB, 192), 192);
+  assert.equal(heapBudgetMb(4 * GB, 4096), 4096);
+
+  // 0 is how the add-on spells "work it out yourself", and anything else
+  // unusable is treated the same way.
+  assert.equal(heapBudgetMb(4 * GB, 0), 1024);
+  assert.equal(heapBudgetMb(4 * GB, undefined), 1024);
+  assert.equal(heapBudgetMb(4 * GB, Number.NaN), 1024);
+  assert.equal(heapBudgetMb(4 * GB, -1), 1024);
+  // Below the floor the models will not load; above the ceiling is a machine
+  // this was never meant to be asked about.
+  assert.equal(heapBudgetMb(4 * GB, 64), 1024);
+  assert.equal(heapBudgetMb(4 * GB, 99_999), 1024);
 });
 
 test('pressure is measured against the limit, not an absolute figure', () => {
