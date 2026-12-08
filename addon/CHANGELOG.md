@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.15.1
+
+- Release 1.15.1
+
 ## 1.15.0
 
+- Square the head crop, and say what the frame was cut from
 - Send the detector a head, not a whole standing person
 
 ## 1.14.0
