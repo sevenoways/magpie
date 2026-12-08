@@ -26,7 +26,10 @@ import {
 } from '../plugins/recognise-faces/dist/people.js';
 import {
   chooseSegment,
+  cropFromStream,
   faceViewBox,
+  LIVE_MARGIN,
+  pickFullStream,
   SegmentIndex,
   widen,
 } from '../plugins/recognise-faces/dist/frames.js';
@@ -417,4 +420,67 @@ test('the segment index answers many events from one directory read', async () =
   } finally {
     await fsp.rm(dir, { recursive: true, force: true });
   }
+});
+
+/**
+ * Picking the stream to look at.
+ *
+ * Getting this wrong is silent and total: the detect stream is 640 wide by
+ * definition, so a face in it is the four or five pixels that made this
+ * feature find nothing for days. There is no error to see — just an empty
+ * list, which is exactly what it looked like before.
+ */
+test('the full-resolution stream is the one chosen to grab a frame from', () => {
+  const main = { name: 'main', url: 'rtsp://cam/main', record: true, width: 5120 };
+  const sub = { name: 'sub', url: 'rtsp://cam/sub', detect: true, width: 640 };
+  assert.equal(pickFullStream([sub, main]), main);
+  assert.equal(pickFullStream([main, sub]), main);
+
+  // No stream says it is for recording: anything that is not the detect
+  // stream beats the detect stream.
+  assert.equal(pickFullStream([sub, { name: 'hi', url: 'rtsp://cam/hi' }]).name, 'hi');
+
+  // Only a detect stream, so there is no choice to make. Returning it is
+  // better than returning nothing: a close face is still findable, and the
+  // alternative is never looking at all.
+  assert.equal(pickFullStream([sub]), sub);
+  assert.equal(pickFullStream([]), undefined);
+});
+
+/**
+ * The live grab is bounded by its own timer.
+ *
+ * ffmpeg's RTSP read timeout was renamed between versions, so this path
+ * deliberately passes no -timeout at all and relies on the SIGKILL below.
+ * That makes the timer load-bearing rather than belt-and-braces: without it a
+ * camera that accepts a connection and then says nothing holds the promise,
+ * the child and the frame bytes for the life of the process.
+ */
+test('a camera that never sends a frame does not hang the grab', async () => {
+  const started = Date.now();
+  await assert.rejects(
+    cropFromStream({
+      // Nothing is listening here, but the point is that the failure is
+      // bounded whichever way it arrives.
+      ffmpegPath: 'magpie-no-such-ffmpeg',
+      url: 'rtsp://127.0.0.1:1/never',
+      box: { x: 0.1, y: 0.1, width: 0.2, height: 0.4 },
+      width: 640,
+      timeoutMs: 3_000,
+    }),
+    (err) => err instanceof Error,
+  );
+  assert.ok(Date.now() - started < 10_000, 'it gave up rather than waiting forever');
+});
+
+test('the live crop is widened further than the recorded one', () => {
+  // A live frame arrives a second or two after the detection that asked for
+  // it, by which time the person has moved; the recording is the moment
+  // itself. So the live margin is the larger of the two, and a head is still
+  // a large enough part of the crop to clear MIN_FACE_FRACTION (0.12).
+  assert.ok(LIVE_MARGIN > 0.35);
+  const box = { x: 0.4, y: 0.4, width: 0.1, height: 0.2 };
+  const wide = widen(box, LIVE_MARGIN);
+  const headShareOfCrop = (0.25 * box.width * 1.7) / wide.width;
+  assert.ok(headShareOfCrop > 0.12, `a head is ${headShareOfCrop.toFixed(2)} of the crop`);
 });

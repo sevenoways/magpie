@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { parseSegmentName } from '@magpie/pipeline';
+import { parseSegmentName, redactSecrets } from '@magpie/pipeline';
+import type { StreamSpec } from '@magpie/sdk';
 import type { RgbImage } from './recogniser.js';
 
 /**
@@ -175,6 +176,83 @@ export function widen(box: Box, margin = 0.35): Box {
 }
 
 /**
+ * The crop-and-scale filter chain for cutting one person out of one frame.
+ *
+ * Shared by the two places a frame comes from — a recorded segment and the
+ * camera's live main stream — because the arithmetic is the same and only the
+ * input differs.
+ */
+function cropFilter(box: Box, width: number, margin: number): string {
+  const wide = widen(box, margin);
+  return [
+    `crop=iw*${wide.width.toFixed(4)}:ih*${wide.height.toFixed(4)}` +
+      `:iw*${wide.x.toFixed(4)}:ih*${wide.y.toFixed(4)}`,
+    // Enlarged at most twofold, never to order.
+    //
+    // A small face can be too small for the detector's smallest anchor while
+    // still holding enough detail to be worth enlarging, so a modest upscale
+    // genuinely helps. Scaling a 60-pixel-wide crop to 640 does not: it
+    // invents five pixels for every real one, and the detector finds faces in
+    // the smear — which is exactly how a patch of hedge arrived in the list
+    // of people to name.
+    `scale=min(${width}\\,iw*2):-2`,
+    // Padded back out to a known width, because the height of a raw frame is
+    // worked out from its byte count and that needs the width to be certain.
+    `pad=${width}:ih:(ow-iw)/2:0`,
+  ].join(',');
+}
+
+/** Run one ffmpeg that writes a single raw frame to its stdout, and return it. */
+function runCrop(opts: {
+  ffmpegPath: string;
+  args: string[];
+  width: number;
+  timeoutMs: number;
+  what: string;
+}): Promise<RgbImage> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(opts.ffmpegPath, opts.args);
+    const chunks: Buffer[] = [];
+    const errors: Buffer[] = [];
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      child.kill('SIGKILL');
+    }, opts.timeoutMs);
+
+    child.stdout.on('data', (c: Buffer) => chunks.push(c));
+    child.stderr.on('data', (c: Buffer) => errors.push(c));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (killed) {
+        reject(new Error(`${opts.what} took longer than ${opts.timeoutMs}ms`));
+        return;
+      }
+      if (code !== 0) {
+        reject(
+          new Error(
+            redactSecrets(Buffer.concat(errors).toString('utf8').trim()) ||
+              `ffmpeg exited ${code}`,
+          ),
+        );
+        return;
+      }
+      const data = Buffer.concat(chunks);
+      const height = data.length / (opts.width * 3);
+      if (!Number.isInteger(height) || height < 1) {
+        reject(new Error(`cropped ${data.length} bytes, which is not ${opts.width} pixels wide`));
+        return;
+      }
+      resolve({ data, width: opts.width, height });
+    });
+  });
+}
+
+/**
  * Cut one person out of one frame, at the recording's own resolution.
  *
  * The crop is expressed in fractions of the input, so ffmpeg does the
@@ -189,27 +267,14 @@ export function cropPerson(opts: {
   box: Box;
   width: number;
   timeoutMs?: number;
+  margin?: number;
 }): Promise<RgbImage> {
-  const box = widen(opts.box);
-  const crop = [
-    `crop=iw*${box.width.toFixed(4)}:ih*${box.height.toFixed(4)}` +
-      `:iw*${box.x.toFixed(4)}:ih*${box.y.toFixed(4)}`,
-    // Enlarged at most twofold, never to order.
-    //
-    // A small face can be too small for the detector's smallest anchor while
-    // still holding enough detail to be worth enlarging, so a modest upscale
-    // genuinely helps. Scaling a 60-pixel-wide crop to 640 does not: it
-    // invents five pixels for every real one, and the detector finds faces in
-    // the smear — which is exactly how a patch of hedge arrived in the list
-    // of people to name.
-    `scale=min(${opts.width}\\,iw*2):-2`,
-    // Padded back out to a known width, because the height of a raw frame is
-    // worked out from its byte count and that needs the width to be certain.
-    `pad=${opts.width}:ih:(ow-iw)/2:0`,
-  ].join(',');
-
-  return new Promise((resolve, reject) => {
-    const child = spawn(opts.ffmpegPath, [
+  return runCrop({
+    ffmpegPath: opts.ffmpegPath,
+    width: opts.width,
+    timeoutMs: opts.timeoutMs ?? 20_000,
+    what: 'reading the segment',
+    args: [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       // Before -i, so ffmpeg seeks by keyframe rather than decoding from the
       // start of the file. A segment holds one keyframe at its beginning, so
@@ -218,34 +283,91 @@ export function cropPerson(opts: {
       '-ss', Math.max(0, opts.offset).toFixed(2),
       '-i', opts.segment,
       '-frames:v', '1',
-      '-vf', crop,
+      '-vf', cropFilter(opts.box, opts.width, opts.margin ?? 0.35),
       '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
-    ]);
+    ],
+  });
+}
 
-    const chunks: Buffer[] = [];
-    const errors: Buffer[] = [];
-    const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeoutMs ?? 20_000);
+/**
+ * Which of a camera's streams holds the picture worth looking at.
+ *
+ * The one marked for recording, because that is the convention for "the
+ * full-resolution one". Failing that, anything not marked for detection — the
+ * detect stream is the small one by definition, and looking for a face in it
+ * is the thing this whole path exists to stop doing. Pure, because picking
+ * the wrong stream here gives you exactly the four-pixel face you were trying
+ * to get away from, and does it silently.
+ */
+export function pickFullStream(streams: StreamSpec[]): StreamSpec | undefined {
+  return (
+    streams.find((stream) => stream.record) ??
+    streams.find((stream) => !stream.detect) ??
+    streams[0]
+  );
+}
 
-    child.stdout.on('data', (c: Buffer) => chunks.push(c));
-    child.stderr.on('data', (c: Buffer) => errors.push(c));
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        reject(new Error(Buffer.concat(errors).toString('utf8').trim() || `ffmpeg exited ${code}`));
-        return;
-      }
-      const data = Buffer.concat(chunks);
-      const height = data.length / (opts.width * 3);
-      if (!Number.isInteger(height) || height < 1) {
-        reject(new Error(`cropped ${data.length} bytes, which is not ${opts.width} pixels wide`));
-        return;
-      }
-      resolve({ data, width: opts.width, height });
-    });
+/**
+ * How much wider than the detection box to cut, when the frame is taken live.
+ *
+ * Larger than the 0.35 used on a recording, and for a reason worth writing
+ * down: a recorded frame is the moment the detector looked at, whereas a live
+ * grab happens a second or two later, after an RTSP connect and a wait for the
+ * first keyframe. The person has moved in that time. A walking adult covers
+ * two or three metres, which in a driveway shot is a sizeable part of the
+ * frame, so the box the detector gave is only approximately where they now
+ * are. Widening trades a slightly smaller face for not cutting the head off
+ * entirely — and a head is still around a fifth of this crop, comfortably
+ * above the fraction below which a "face" is really a pattern in the blur.
+ */
+export const LIVE_MARGIN = 0.6;
+
+/**
+ * Cut one person out of a frame taken from the camera, right now.
+ *
+ * This is the point of the exercise. Detection runs on a 640-wide substream,
+ * where a person ten metres away has a face four or five pixels across and no
+ * detector can do anything with them. The camera is recording the same scene
+ * at 5120 wide at the same moment, so the fix is to go and ask it for one
+ * frame rather than to go looking for that frame on disk afterwards.
+ *
+ * Nothing is written down: the frame arrives on a pipe, is cropped by ffmpeg
+ * and handed back as pixels. No segment, no archive, and no dependence on
+ * footage being kept at all — which matters when the recorder it used to read
+ * from is a NAS, or is switched off because the camera's own NVR already has
+ * the recording.
+ *
+ * No `-timeout` is passed to ffmpeg deliberately. That option was renamed
+ * between versions (`-stimeout` on older builds), the running binary is probed
+ * for it elsewhere in the pipeline, and guessing wrong is a hard failure on
+ * every camera. The SIGKILL timer above is the backstop instead, which bounds
+ * a hung connect whatever the binary calls the flag.
+ */
+export function cropFromStream(opts: {
+  ffmpegPath: string;
+  url: string;
+  box: Box;
+  width: number;
+  transport?: 'tcp' | 'udp';
+  timeoutMs?: number;
+  margin?: number;
+}): Promise<RgbImage> {
+  const isRtsp = opts.url.startsWith('rtsp');
+  return runCrop({
+    ffmpegPath: opts.ffmpegPath,
+    width: opts.width,
+    timeoutMs: opts.timeoutMs ?? 15_000,
+    what: 'grabbing a frame from the camera',
+    args: [
+      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      // TCP for the same reason the rest of the pipeline uses it: slower to
+      // establish, far better behaved when packets go missing.
+      ...(isRtsp ? ['-rtsp_transport', opts.transport ?? 'tcp'] : []),
+      '-i', opts.url,
+      '-frames:v', '1',
+      '-vf', cropFilter(opts.box, opts.width, opts.margin ?? LIVE_MARGIN),
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ],
   });
 }
 

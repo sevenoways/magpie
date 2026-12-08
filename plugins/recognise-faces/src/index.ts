@@ -2,9 +2,23 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
+import type {
+  DetectionEvent,
+  MagpiePlugin,
+  PluginHost,
+  StreamSpec,
+  VideoCamera,
+} from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
-import { cropPerson, faceViewBox, findSegment, SegmentIndex, type Box } from './frames.js';
+import {
+  cropFromStream,
+  cropPerson,
+  faceViewBox,
+  findSegment,
+  pickFullStream,
+  SegmentIndex,
+  type Box,
+} from './frames.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
@@ -186,9 +200,14 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     this.unsubscribe.push(
       host.on('event.new', (event) => {
         if (event.label !== 'person') return;
-        // Two looks at every person: the snapshot now, because it is already
-        // on disk and a close face is recognisable in it, and the recording
-        // once the segment closes, because a distant face is not.
+        // The camera has the frame we actually need, right now, at the
+        // resolution it records in. Ask it first and ask it immediately:
+        // every second that passes is a second the person keeps walking.
+        void this.examineLive(event);
+        // Then the snapshot, because a face close to the camera is
+        // recognisable in it and it is already on disk, and finally the
+        // recording once the segment closes — which only happens at all if
+        // Magpie is the thing doing the recording.
         void this.examine(event);
         this.waiting.push(event);
         if (this.waiting.length > MAX_WAITING) this.waiting.shift();
@@ -201,6 +220,50 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     for (const off of this.unsubscribe) off();
     this.unsubscribe = [];
     await this.save();
+  }
+
+  /**
+   * Go and get a full-resolution frame from the camera as the event opens.
+   *
+   * The detection box says where in the frame to look, and the camera is
+   * asked for that frame directly rather than for the copy of it that may or
+   * may not be on a disk somewhere. A face that was five pixels across in the
+   * substream is a hundred here, which is the difference between a detector
+   * that finds nothing and one that works.
+   */
+  private async examineLive(event: FaceEvent): Promise<void> {
+    if (!this.host || !event.box) return;
+
+    const camera = this.host.getDevice<VideoCamera>(event.cameraId);
+    if (!camera?.getStreams) {
+      this.host.log.debug(`${event.cameraId} provides no streams to grab a frame from`);
+      return;
+    }
+
+    let stream: StreamSpec | undefined;
+    try {
+      stream = pickFullStream(await camera.getStreams());
+    } catch (err) {
+      this.host.log.debug(`could not ask ${event.cameraId} for its streams: ${(err as Error).message}`);
+      return;
+    }
+    if (!stream) return;
+
+    let image: RgbImage;
+    try {
+      image = await cropFromStream({
+        ffmpegPath: this.host.config.ffmpegPath,
+        url: stream.url,
+        transport: stream.transport,
+        box: event.box,
+        width: CROP_WIDTH,
+      });
+    } catch (err) {
+      // Redacted upstream, so this cannot publish the camera password.
+      this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
+      return;
+    }
+    await this.consider(event, image, MIN_FACE_FRACTION, 'the camera');
   }
 
   /** Look at a live event's snapshot, if it was a person. */
@@ -229,7 +292,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     } catch {
       return;
     }
-    await this.consider(event, image);
+    await this.consider(event, image, 0, 'the snapshot');
   }
 
   /**
@@ -271,7 +334,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // of the widened crop's width. Anything much smaller than that is not a
     // face the detector found, it is a pattern it liked in the blur, and a
     // hedge in the list of people to name is worse than an empty list.
-    await this.consider(event, image, MIN_FACE_FRACTION);
+    await this.consider(event, image, MIN_FACE_FRACTION, 'the recording');
   }
 
   /**
@@ -287,6 +350,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     event: FaceEvent,
     image: RgbImage,
     minFaceFraction = 0,
+    source = 'image',
   ): Promise<void> {
     if (!this.recogniser?.ready || !this.ort || !this.host) return;
 
@@ -297,6 +361,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       this.host.log.debug(`face recognition failed on ${event.id}: ${(err as Error).message}`);
       return;
     }
+
+    // Every attempt says what it looked at and what it got.
+    //
+    // The silence here is why this feature was unexplainable for days. A pass
+    // that found nothing returned without a word, so a list that stayed empty
+    // and a pipeline that was never running at all produced identical logs —
+    // and there was no way to tell which picture, at which size, from which
+    // source, the detector had actually been given.
+    this.host.log.debug(
+      `face pass on ${event.id} from ${source}: ` +
+        `${image.width}x${image.height}, ${faces.length} face(s)`,
+    );
 
     if (minFaceFraction > 0) {
       const floor = image.width * minFaceFraction;
