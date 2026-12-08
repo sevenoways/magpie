@@ -176,6 +176,46 @@ export function widen(box: Box, margin = 0.35): Box {
 }
 
 /**
+ * The part of a person worth sending to a face detector.
+ *
+ * Cropping the whole person was costing most of the detector's input. A
+ * standing adult's box is roughly one part wide to four parts tall, so the
+ * crop came out 640x1414 — and YuNet takes a 640x640 square, which it fills by
+ * scaling the longest side and padding the rest. Fifty-five per cent of what
+ * the model looked at was grey padding, and the head, already the smallest
+ * part of the picture, was scaled down with everything else. The log says it
+ * plainly: pass after pass of `640x1414, 0 face(s)`.
+ *
+ * So take the head end and square it up. A head-and-shoulders crop fills the
+ * model's input instead of hiding in a stripe down the middle of it, which is
+ * several times more pixels on the only part of a person a face detector cares
+ * about.
+ *
+ * `frameAspect` is needed because the box is in fractions of the frame, and a
+ * frame is wider than it is tall: a region that is square in those fractions
+ * is a wide rectangle in pixels. Squaring in the wrong space is the sort of
+ * mistake that leaves the picture looking fine and the detector finding
+ * nothing.
+ */
+export function headBox(
+  box: Box,
+  opts: { share?: number; frameAspect?: number } = {},
+): Box {
+  const share = opts.share ?? 0.45;
+  const frameAspect = opts.frameAspect ?? 16 / 9;
+
+  const height = box.height * share;
+  // Square in pixels: width * frameWidth === height * frameHeight.
+  const square = height / frameAspect;
+  const width = Math.min(1, Math.max(box.width, square));
+
+  const centreX = box.x + box.width / 2;
+  const x = Math.max(0, Math.min(centreX - width / 2, 1 - width));
+  const y = Math.max(0, Math.min(box.y, 1 - height));
+  return { x, y, width, height };
+}
+
+/**
  * The crop-and-scale filter chain for cutting one person out of one frame.
  *
  * Shared by the two places a frame comes from — a recorded segment and the

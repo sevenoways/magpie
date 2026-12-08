@@ -15,6 +15,7 @@ import {
   cropPerson,
   faceViewBox,
   findSegment,
+  headBox,
   pickFullStream,
   SegmentIndex,
   type Box,
@@ -255,7 +256,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         ffmpegPath: this.host.config.ffmpegPath,
         url: stream.url,
         transport: stream.transport,
-        box: event.box,
+        box: headBox(event.box),
         width: CROP_WIDTH,
       });
     } catch (err) {
@@ -320,7 +321,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         ffmpegPath: this.host.config.ffmpegPath,
         segment: segment.path,
         offset: segment.offset,
-        box: event.box,
+        box: headBox(event.box),
         width: CROP_WIDTH,
       });
     } catch (err) {
@@ -378,9 +379,16 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       const floor = image.width * minFaceFraction;
       const kept = faces.filter((face) => face.width >= floor);
       if (kept.length !== faces.length) {
+        // Named, because "under 77px" without saying what it actually was
+        // leaves you unable to tell a hedge from a real face that missed the
+        // floor by two pixels — and the fix for those differs.
+        const sizes = faces
+          .filter((face) => face.width < floor)
+          .map((face) => `${Math.round(face.width)}px`)
+          .join(', ');
         this.host.log.debug(
-          `ignored ${faces.length - kept.length} face-shaped patch(es) under ` +
-            `${Math.round(floor)}px wide on ${event.id}`,
+          `ignored ${faces.length - kept.length} face-shaped patch(es) on ${event.id}: ` +
+            `${sizes} wide, against a floor of ${Math.round(floor)}px`,
         );
       }
       faces = kept;

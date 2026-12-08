@@ -28,6 +28,7 @@ import {
   chooseSegment,
   cropFromStream,
   faceViewBox,
+  headBox,
   LIVE_MARGIN,
   pickFullStream,
   SegmentIndex,
@@ -483,4 +484,57 @@ test('the live crop is widened further than the recorded one', () => {
   const wide = widen(box, LIVE_MARGIN);
   const headShareOfCrop = (0.25 * box.width * 1.7) / wide.width;
   assert.ok(headShareOfCrop > 0.12, `a head is ${headShareOfCrop.toFixed(2)} of the crop`);
+});
+
+/**
+ * Squaring up the head end.
+ *
+ * Measured on the Pi: cropping the whole person gave the detector a 640x1414
+ * picture, which it letterboxes into a 640x640 square — so 55% of what it
+ * looked at was padding, and the head was scaled down along with the legs.
+ * Every pass read "0 face(s)".
+ */
+test('the head crop is square in pixels, not in fractions of the frame', () => {
+  // A standing person: a tenth of the frame wide, half of it tall.
+  const person = { x: 0.4, y: 0.2, width: 0.1, height: 0.5 };
+  const head = headBox(person, { frameAspect: 16 / 9 });
+
+  // Square in pixels on a 5120x2880 frame.
+  const wide = head.width * 5120;
+  const tall = head.height * 2880;
+  assert.ok(Math.abs(wide - tall) < 1, `${wide.toFixed(0)}x${tall.toFixed(0)} is not square`);
+
+  // It is the head end, and it is centred on the person.
+  assert.equal(head.y, person.y);
+  assert.ok(head.height < person.height);
+  assert.ok(Math.abs((head.x + head.width / 2) - (person.x + person.width / 2)) < 1e-9);
+
+  // And it is a far better use of a 640x640 input than the body was: the
+  // body's aspect wastes most of the square, the head's wastes none.
+  const bodyWaste = 1 - Math.min(person.width * 5120, person.height * 2880) /
+    Math.max(person.width * 5120, person.height * 2880);
+  assert.ok(bodyWaste > 0.5, 'the whole-body crop wastes over half the input');
+});
+
+test('a head crop never leaves the frame', () => {
+  // Hard against each edge, and wider than the frame if the maths is naive.
+  for (const person of [
+    { x: 0, y: 0, width: 0.05, height: 0.9 },
+    { x: 0.97, y: 0.6, width: 0.03, height: 0.4 },
+    { x: 0.2, y: 0.95, width: 0.1, height: 0.05 },
+    { x: 0, y: 0, width: 1, height: 1 },
+  ]) {
+    const head = headBox(person);
+    assert.ok(head.x >= 0 && head.y >= 0, `x ${head.x}, y ${head.y}`);
+    assert.ok(head.x + head.width <= 1 + 1e-9, `right edge ${head.x + head.width}`);
+    assert.ok(head.y + head.height <= 1 + 1e-9, `bottom edge ${head.y + head.height}`);
+    assert.ok(head.width > 0 && head.height > 0);
+  }
+});
+
+test('a person box never narrower than the head keeps its own width', () => {
+  // Someone close to the camera, or lying down: the box is already wide
+  // enough, and narrowing it to a square would cut the face in half.
+  const close = { x: 0.2, y: 0.1, width: 0.5, height: 0.4 };
+  assert.equal(headBox(close).width, 0.5);
 });
