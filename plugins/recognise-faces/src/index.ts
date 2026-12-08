@@ -19,6 +19,7 @@ import {
   pickFullStream,
   SegmentIndex,
   type Box,
+  type Crop,
 } from './frames.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
@@ -250,13 +251,14 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
     if (!stream) return;
 
-    let image: RgbImage;
+    const head = headBox(event.box);
+    let image: Crop;
     try {
       image = await cropFromStream({
         ffmpegPath: this.host.config.ffmpegPath,
         url: stream.url,
         transport: stream.transport,
-        box: headBox(event.box),
+        box: head,
         width: CROP_WIDTH,
       });
     } catch (err) {
@@ -264,6 +266,20 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
       return;
     }
+
+    // What the crop was cut from, and out of what.
+    //
+    // A face forty pixels wide can mean the subject was far away or that the
+    // frame came from the small stream, and the two need opposite fixes. The
+    // frame size settles it; the box and the stream's own flags say whether
+    // the right picture was asked for in the first place. Guessing between
+    // these cost two releases.
+    this.host.log.debug(
+      `live frame for ${event.id}: source ${image.source ?? 'unknown'}, ` +
+        `stream ${describeStream(stream)}, ` +
+        `person ${describeBox(event.box)}, head ${describeBox(head)}`,
+    );
+
     await this.consider(event, image, MIN_FACE_FRACTION, 'the camera');
   }
 
@@ -382,9 +398,16 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         // Named, because "under 77px" without saying what it actually was
         // leaves you unable to tell a hedge from a real face that missed the
         // floor by two pixels — and the fix for those differs.
+        // With position, because a tight crop of a head should hold a face
+        // filling most of it. A small patch low in a corner is foliage; one
+        // the right size in the top middle is a face that missed the floor.
         const sizes = faces
           .filter((face) => face.width < floor)
-          .map((face) => `${Math.round(face.width)}px`)
+          .map(
+            (face) =>
+              `${Math.round(face.width)}px at ` +
+              `${Math.round(face.x)},${Math.round(face.y)}`,
+          )
           .join(', ');
         this.host.log.debug(
           `ignored ${faces.length - kept.length} face-shaped patch(es) on ${event.id}: ` +
@@ -747,6 +770,31 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     await mkdir(this.storageDir, { recursive: true });
     await writeFile(this.storePath, JSON.stringify(this.store, null, 2), 'utf8');
   }
+}
+
+/** A box as whole percentages, which is all the log needs it to be. */
+function describeBox(box: Box): string {
+  const pc = (n: number): number => Math.round(n * 100);
+  return `${pc(box.width)}x${pc(box.height)}% at ${pc(box.x)},${pc(box.y)}%`;
+}
+
+/** Which stream was picked, in the terms the picking was done on. */
+function describeStream(stream: StreamSpec): string {
+  const tags = [stream.record ? 'record' : undefined, stream.detect ? 'detect' : undefined]
+    .filter(Boolean)
+    .join('+');
+  // The path only. The host is the camera's address and the userinfo is its
+  // password, and neither belongs in a log; the path is the part that says
+  // main stream or substream.
+  let where = 'unparseable url';
+  try {
+    where = new URL(stream.url).pathname;
+  } catch {
+    // Left as it is: a URL this cannot parse is one worth not printing.
+  }
+  const declared =
+    stream.width && stream.height ? `${stream.width}x${stream.height}` : 'size undeclared';
+  return `${stream.name} ${where} ${declared} [${tags || 'no flags'}]`;
 }
 
 function delay(ms: number): Promise<void> {

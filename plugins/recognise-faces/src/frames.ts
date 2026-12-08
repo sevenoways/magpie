@@ -206,8 +206,14 @@ export function headBox(
 
   const height = box.height * share;
   // Square in pixels: width * frameWidth === height * frameHeight.
-  const square = height / frameAspect;
-  const width = Math.min(1, Math.max(box.width, square));
+  //
+  // Taking the wider of this and the person's own box, which is what the
+  // first version of this did, defeats the whole point whenever the detection
+  // box is squat — a half-body box an inch wider than it is tall came out as a
+  // 640x426 crop, and the head was a sixth of it. The head is the head
+  // whatever shape the box around the body is, so the square wins outright
+  // and the body's width is used only to say where the middle is.
+  const width = Math.min(1, height / frameAspect);
 
   const centreX = box.x + box.width / 2;
   const x = Math.max(0, Math.min(centreX - width / 2, 1 - width));
@@ -242,6 +248,24 @@ function cropFilter(box: Box, width: number, margin: number): string {
   ].join(',');
 }
 
+/**
+ * A crop, and the size of the frame it was cut out of.
+ *
+ * The frame size is the one number that tells a small face from a bad crop. A
+ * face forty pixels across can mean the subject is far away, or it can mean
+ * the picture came from a 640-wide substream when the camera records at 5120 —
+ * and those two call for opposite fixes. Nothing downstream needs it, so it
+ * rides along as an extra field and is only ever logged.
+ */
+export interface Crop extends RgbImage {
+  source?: string;
+}
+
+/** The input size ffmpeg reported, from the stream line it prints at info level. */
+function sourceSize(stderr: string): string | undefined {
+  return /Stream #\d+:\d+.*?[,\s](\d{2,5}x\d{2,5})(?:[,\s]|$)/m.exec(stderr)?.[1];
+}
+
 /** Run one ffmpeg that writes a single raw frame to its stdout, and return it. */
 function runCrop(opts: {
   ffmpegPath: string;
@@ -249,7 +273,7 @@ function runCrop(opts: {
   width: number;
   timeoutMs: number;
   what: string;
-}): Promise<RgbImage> {
+}): Promise<Crop> {
   return new Promise((resolve, reject) => {
     const child = spawn(opts.ffmpegPath, opts.args);
     const chunks: Buffer[] = [];
@@ -275,8 +299,17 @@ function runCrop(opts: {
       if (code !== 0) {
         reject(
           new Error(
-            redactSecrets(Buffer.concat(errors).toString('utf8').trim()) ||
-              `ffmpeg exited ${code}`,
+            // The tail only. At info level stderr also holds the input dump,
+            // which is what the frame size is read out of above, and putting
+            // all of it in an exception message buries the actual error.
+            redactSecrets(
+              Buffer.concat(errors)
+                .toString('utf8')
+                .trim()
+                .split('\n')
+                .slice(-4)
+                .join('; '),
+            ) || `ffmpeg exited ${code}`,
           ),
         );
         return;
@@ -287,7 +320,12 @@ function runCrop(opts: {
         reject(new Error(`cropped ${data.length} bytes, which is not ${opts.width} pixels wide`));
         return;
       }
-      resolve({ data, width: opts.width, height });
+      resolve({
+        data,
+        width: opts.width,
+        height,
+        source: sourceSize(Buffer.concat(errors).toString('utf8')),
+      });
     });
   });
 }
@@ -308,14 +346,14 @@ export function cropPerson(opts: {
   width: number;
   timeoutMs?: number;
   margin?: number;
-}): Promise<RgbImage> {
+}): Promise<Crop> {
   return runCrop({
     ffmpegPath: opts.ffmpegPath,
     width: opts.width,
     timeoutMs: opts.timeoutMs ?? 20_000,
     what: 'reading the segment',
     args: [
-      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-hide_banner', '-loglevel', 'info', '-nostdin',
       // Before -i, so ffmpeg seeks by keyframe rather than decoding from the
       // start of the file. A segment holds one keyframe at its beginning, so
       // this lands on that frame and decodes forward — which is why the
@@ -391,7 +429,7 @@ export function cropFromStream(opts: {
   transport?: 'tcp' | 'udp';
   timeoutMs?: number;
   margin?: number;
-}): Promise<RgbImage> {
+}): Promise<Crop> {
   const isRtsp = opts.url.startsWith('rtsp');
   return runCrop({
     ffmpegPath: opts.ffmpegPath,
@@ -399,7 +437,7 @@ export function cropFromStream(opts: {
     timeoutMs: opts.timeoutMs ?? 15_000,
     what: 'grabbing a frame from the camera',
     args: [
-      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-hide_banner', '-loglevel', 'info', '-nostdin',
       // TCP for the same reason the rest of the pipeline uses it: slower to
       // establish, far better behaved when packets go missing.
       ...(isRtsp ? ['-rtsp_transport', opts.transport ?? 'tcp'] : []),

@@ -532,9 +532,38 @@ test('a head crop never leaves the frame', () => {
   }
 });
 
-test('a person box never narrower than the head keeps its own width', () => {
-  // Someone close to the camera, or lying down: the box is already wide
-  // enough, and narrowing it to a square would cut the face in half.
-  const close = { x: 0.2, y: 0.1, width: 0.5, height: 0.4 };
-  assert.equal(headBox(close).width, 0.5);
+test('a squat person box still gives a square head crop', () => {
+  // The bug that cost a release. A box wider than it is tall — someone close
+  // to the camera, or caught half out of frame — used to keep its own width,
+  // and the crop came out 640x426 with the head a sixth of it. On the camera
+  // this was found on, four real faces were detected at 32 to 44 pixels wide
+  // and every one of them was thrown out for being too small.
+  const squat = { x: 0.2, y: 0.1, width: 0.5, height: 0.4 };
+  const head = headBox(squat);
+  const aspect = 16 / 9;
+  assert.ok(
+    Math.abs(head.width * aspect - head.height) < 1e-9,
+    `${head.width} by ${head.height} is not square in pixels`,
+  );
+  assert.ok(head.width < squat.width, 'the head should be narrower than the body');
+  // Still centred on the body, so the face is in the middle of the crop.
+  assert.ok(
+    Math.abs(head.x + head.width / 2 - (squat.x + squat.width / 2)) < 1e-9,
+    'off centre',
+  );
+});
+
+test('a head crop is square in pixels whatever shape the body box is', () => {
+  const aspect = 16 / 9;
+  for (const box of [
+    { x: 0.1, y: 0.1, width: 0.05, height: 0.6 }, // far away, standing
+    { x: 0.4, y: 0.0, width: 0.3, height: 0.9 }, // close, standing
+    { x: 0.0, y: 0.5, width: 0.6, height: 0.2 }, // squat, against an edge
+  ]) {
+    const head = headBox(box);
+    assert.ok(
+      Math.abs(head.width * aspect - head.height) < 1e-9,
+      `${JSON.stringify(box)} gave ${head.width} by ${head.height}`,
+    );
+  }
 });
