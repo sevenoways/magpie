@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.14.0
+
+- Ask the camera for the frame instead of looking for it on disk
+
 ## 1.13.1
 
 - Stop the ffmpeg command line publishing the camera password
