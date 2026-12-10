@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.20.1
+
+- Restart a warm reader that connects and then says nothing
+
 ## 1.20.0
 
 - Hold a frame from the camera, instead of fetching one too late
