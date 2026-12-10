@@ -12,6 +12,7 @@ import type {
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
 import {
   cropFromStream,
+  wholeFromStream,
   cropPerson,
   faceViewBox,
   findSegment,
@@ -293,6 +294,24 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // Redacted upstream, so this cannot publish the camera password.
       this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
       return;
+    }
+
+    // The frame the crop was cut from, kept beside it. Only in debug mode,
+    // and only here, because this is the path where the crop's field of
+    // view is in doubt: the detector works on a forced 640x360 and the
+    // crop is cut from whatever the main stream really is.
+    if (this.settings.debugCrops) {
+      try {
+        const whole = await wholeFromStream({
+          ffmpegPath: this.host.config.ffmpegPath,
+          url: stream.url,
+          transport: stream.transport,
+          width: CROP_WIDTH,
+        });
+        await this.keepDebugCrop(event, whole, 'whole-frame');
+      } catch (err) {
+        this.host.log.debug(`no whole frame for ${event.id}: ${(err as Error).message}`);
+      }
     }
 
     // What the crop was cut from, and out of what.

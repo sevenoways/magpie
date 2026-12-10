@@ -427,6 +427,40 @@ export function cropFromStream(opts: {
 }
 
 /**
+ * The whole frame, unchanged except for its size.
+ *
+ * Only for debugging. When a crop comes back geometrically correct and holds
+ * no face, the next question is whether the frame it was cut from is the
+ * frame the detector was looking at — the detect path forces 640x360 while
+ * this camera's main stream reports 5120x1920, and a crop at the right
+ * fraction of the wrong field of view lands somewhere else entirely. Two
+ * pictures side by side answer that; arithmetic has not.
+ */
+export function wholeFromStream(opts: {
+  ffmpegPath: string;
+  url: string;
+  width: number;
+  transport?: 'tcp' | 'udp';
+  timeoutMs?: number;
+}): Promise<Crop> {
+  const isRtsp = opts.url.startsWith('rtsp');
+  return runCrop({
+    ffmpegPath: opts.ffmpegPath,
+    width: opts.width,
+    timeoutMs: opts.timeoutMs ?? 15_000,
+    what: 'grabbing a whole frame from the camera',
+    args: [
+      '-hide_banner', '-loglevel', 'info', '-nostdin',
+      ...(isRtsp ? ['-rtsp_transport', opts.transport ?? 'tcp'] : []),
+      '-i', opts.url,
+      '-frames:v', '1',
+      '-vf', `scale=${opts.width}:-2`,
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ],
+  });
+}
+
+/**
  * The square of pixels to show for a face, in the image it was found in.
  *
  * Pure, because it is arithmetic with four ways to be wrong — a face near any
