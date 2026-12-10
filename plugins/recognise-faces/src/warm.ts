@@ -95,6 +95,18 @@ const RETRY_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
 
 /**
+ * How long a reader may produce nothing before it is assumed stuck.
+ *
+ * A camera that refuses the connection exits and is retried. A camera that
+ * accepts it and then sends nothing does neither: ffmpeg sits there, no
+ * frames arrive, nothing fails, and the fallback quietly carries every event
+ * for as long as the process lives. One of this installation's two channels
+ * has been in exactly that state. Generous, because a long keyframe interval
+ * is not a fault — this is for silence, not for slowness.
+ */
+const STALL_MS = 90_000;
+
+/**
  * The frame closest to a moment, or nothing if the closest is still too far.
  *
  * Pure, because this is where the whole fix lives and it has two ways to be
@@ -149,6 +161,7 @@ export class WarmStream {
   private frames: WarmFrame[] = [];
   private retry = RETRY_MS;
   private timer?: NodeJS.Timeout;
+  private watchdog?: NodeJS.Timeout;
   private stopped = false;
 
   constructor(
@@ -190,6 +203,7 @@ export class WarmStream {
       '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1',
     ]);
     this.child = child;
+    this.watch();
 
     child.stdout.on('data', (chunk: Buffer) => this.take(chunk));
     child.stderr.on('data', (chunk: Buffer) => {
@@ -207,6 +221,8 @@ export class WarmStream {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = undefined;
     const child = this.child;
     this.child = undefined;
     child?.kill('SIGKILL');
@@ -234,6 +250,7 @@ export class WarmStream {
     // A connection that produced a frame is a working connection, whatever
     // it did before.
     this.retry = RETRY_MS;
+    this.watch();
     const at = Date.now();
     for (const jpeg of frames) this.frames.push({ at, jpeg });
     this.prune(at);
@@ -243,10 +260,27 @@ export class WarmStream {
     this.frames = keepRecent(this.frames, now);
   }
 
+  /**
+   * Restart the reader if it goes silent.
+   *
+   * Re-armed by every frame, so a working connection never trips it. Killing
+   * the child is enough to restart: `close` runs the ordinary retry path.
+   */
+  private watch(): void {
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => {
+      this.opts.onProblem?.(`no frame in ${STALL_MS / 1000}s, reconnecting`);
+      this.child?.kill('SIGKILL');
+    }, STALL_MS);
+    this.watchdog.unref?.();
+  }
+
   private ended(child: ChildProcessWithoutNullStreams): void {
     if (this.child !== child) return;
     this.child = undefined;
     this.pending = Buffer.alloc(0);
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = undefined;
     if (this.stopped) return;
     this.timer = setTimeout(() => this.start(), this.retry);
     // Unref so a reader waiting to retry never holds the process open.
