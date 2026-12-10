@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.16.0
+
+- Release 1.16.0
+
 ## 1.15.1
 
+- Let Magpie stop recording when something else already does
 - Release 1.15.1
 
 ## 1.15.0
