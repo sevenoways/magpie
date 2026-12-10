@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.18.0
+
+- Release 1.18.0
+
 ## 1.17.0
 
+- Keep the picture, stop warning about clips that cannot exist
 - Release 1.17.0
 
 ## 1.16.0
