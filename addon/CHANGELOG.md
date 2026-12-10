@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.17.0
+
+- Release 1.17.0
+
 ## 1.16.0
 
+- Square the head crop against the real frame, not an assumed 16:9
 - Release 1.16.0
 
 ## 1.15.1
