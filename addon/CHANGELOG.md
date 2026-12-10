@@ -7,8 +7,13 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.19.0
+
+- Release 1.19.0
+
 ## 1.18.0
 
+- Keep the frame the crop was cut from, not just the crop
 - Release 1.18.0
 
 ## 1.17.0
