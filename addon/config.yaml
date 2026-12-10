@@ -58,6 +58,13 @@ map:
 options:
   data_dir: /media/magpie
   log_level: info
+  # On, because that is what Magpie did before this switch existed and an
+  # update should not silently stop recording. Turn it off if the camera sits
+  # behind an NVR that already keeps the footage: Magpie then detects,
+  # notifies and recognises faces without writing a second copy of everything.
+  # Two channels of 5120x1920 are about 4 GB an hour, so the second copy is
+  # what fills the disk. Existing footage is still pruned when this is off.
+  continuous_recording: true
   # Retention lives here rather than only in config.yaml because it is the
   # setting that decides whether a disk fills up, and on a Home Assistant
   # machine config.yaml is behind a share the File editor cannot reach.
@@ -83,6 +90,7 @@ options:
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
+  continuous_recording: bool
   retain_days: int(1,365)
   retain_event_days: int(1,3650)
   face_recognition: bool

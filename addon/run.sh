@@ -57,6 +57,7 @@ export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
 # backed up with the app. The database goes there whatever data_dir is set to,
 # so pointing footage at a NAS cannot put SQLite on a network share.
 export MAGPIE_DB_DIR=/data
+export MAGPIE_RECORD="$(bashio::config 'continuous_recording')"
 export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"

@@ -130,8 +130,18 @@ export class CameraWorker extends EventEmitter {
     log.info(`[cam:${config.id}] detect stream: ${redact(detectStream.url)}`);
     this.startDetectPipeline(detectStream);
 
-    if (this.opts.record.enabled && recordStream) {
-      log.info(`[cam:${config.id}] record stream: ${redact(recordStream.url)}`);
+    // Built whether or not recording is on, because the recorder is also the
+    // only thing that knows how to prune. Turning recording off used to skip
+    // construction entirely, which left every segment already on disk with
+    // nothing to delete it: switching recording off stranded the footage
+    // instead of letting it drain. Recorder.start() is the thing that checks
+    // the flag, and it returns without spawning ffmpeg when it is off.
+    if (recordStream) {
+      log.info(
+        this.opts.record.enabled
+          ? `[cam:${config.id}] record stream: ${redact(recordStream.url)}`
+          : `[cam:${config.id}] not recording; existing footage will still be pruned`,
+      );
       this.recorder = new Recorder({
         cameraId: config.id,
         url: recordStream.url,

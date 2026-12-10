@@ -95,6 +95,20 @@ async function main(): Promise<void> {
     }
   }
 
+  // Continuous recording, as a switch rather than something only a config
+  // file can say. Magpie assumed it was the recorder of record; plenty of
+  // people already own one. Pointed at a camera behind a Reolink or similar,
+  // it wrote a second copy of everything that NVR was already keeping — on
+  // the install this was added for, two channels at about 4 GB an hour, which
+  // filled a 500 GB share and then broke detection, snapshots and face
+  // recognition with ENOSPC on every write. Detection, events, notifications
+  // and face recognition all work without it: faces are cut from a frame the
+  // camera is asked for at the moment of the event, not read back off disk.
+  const recording = process.env.MAGPIE_RECORD;
+  if (recording === 'true' || recording === 'false') {
+    config.record.enabled = recording === 'true';
+  }
+
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.

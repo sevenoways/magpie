@@ -455,3 +455,65 @@ test('a segment that vanished is forgotten rather than asked about forever', asy
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('recording switched off still prunes the footage already on disk', async () => {
+  // The reason this exists. Someone whose NVR already keeps the footage turns
+  // continuous recording off, and the several hundred gigabytes Magpie wrote
+  // before they did must still drain. An earlier arrangement built no
+  // recorder at all when recording was off, so nothing was left that knew how
+  // to delete a segment and the disk stayed full for good.
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-off-'));
+  try {
+    const pad = (n) => String(n).padStart(2, '0');
+    const name = (at) => {
+      const d = new Date(at);
+      return (
+        `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-` +
+        `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.mp4`
+      );
+    };
+    // Three, because a segment ends where the next one starts: with only an
+    // old one and a new one, the old one reads as a nine-day segment that
+    // runs up to the present and nothing is past its retention.
+    const stale = name(Date.now() - 9 * 86_400_000);
+    const alsoStale = name(Date.now() - 9 * 86_400_000 + 10_000);
+    const fresh = name(Date.now() - 60_000);
+    const segmentDir = path.join(dir, 'recordings', 'cam1');
+    await fsp.mkdir(segmentDir, { recursive: true });
+    for (const n of [stale, alsoStale, fresh]) {
+      await fsp.writeFile(path.join(segmentDir, n), fakeSegment());
+    }
+
+    const off = new Recorder({
+      cameraId: 'cam1',
+      url: 'rtsp://example/stream',
+      dataDir: dir,
+      // Would throw if start() ever tried to spawn it, which is the other
+      // half of what this asserts.
+      ffmpegPath: 'definitely-not-a-real-binary',
+      config: {
+        enabled: false,
+        segmentSeconds: 10,
+        retainDays: 3,
+        retainEventDays: 30,
+        preCapture: 5,
+        postCapture: 5,
+      },
+      log: quiet,
+      onSegment() {},
+    });
+
+    await off.start();
+
+    const deleted = await off.enforceRetention([]);
+    assert.equal(deleted, 1, 'the segment past its retention should have gone');
+    assert.equal(await exists(path.join(segmentDir, stale)), false);
+    // This one ends where the fresh segment begins, so by the same rule it
+    // still counts as current footage.
+    assert.equal(await exists(path.join(segmentDir, alsoStale)), true);
+    assert.equal(await exists(path.join(segmentDir, fresh)), true);
+    await off.stop();
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
