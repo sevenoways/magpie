@@ -155,27 +155,6 @@ export interface Box {
 }
 
 /**
- * Widen a detection box before cropping.
- *
- * The box is drawn around a person, and a person's head is a small part at the
- * top of it. Cropping exactly gives a face at the very edge of the image,
- * where a detector trained on centred faces does poorly — and a box that
- * clipped the head gives no face at all.
- */
-export function widen(box: Box, margin = 0.35): Box {
-  const extraX = box.width * margin;
-  const extraY = box.height * margin;
-  const x = Math.max(0, box.x - extraX);
-  const y = Math.max(0, box.y - extraY);
-  return {
-    x,
-    y,
-    width: Math.min(1 - x, box.width + extraX * 2),
-    height: Math.min(1 - y, box.height + extraY * 2),
-  };
-}
-
-/**
  * The part of a person worth sending to a face detector.
  *
  * Cropping the whole person was costing most of the detector's input. A
@@ -183,56 +162,50 @@ export function widen(box: Box, margin = 0.35): Box {
  * crop came out 640x1414 — and YuNet takes a 640x640 square, which it fills by
  * scaling the longest side and padding the rest. Fifty-five per cent of what
  * the model looked at was grey padding, and the head, already the smallest
- * part of the picture, was scaled down with everything else. The log says it
+ * part of the picture, was scaled down with everything else. The log said it
  * plainly: pass after pass of `640x1414, 0 face(s)`.
  *
- * So take the head end and square it up. A head-and-shoulders crop fills the
- * model's input instead of hiding in a stripe down the middle of it, which is
- * several times more pixels on the only part of a person a face detector cares
- * about.
- *
- * `frameAspect` is needed because the box is in fractions of the frame, and a
- * frame is wider than it is tall: a region that is square in those fractions
- * is a wide rectangle in pixels. Squaring in the wrong space is the sort of
- * mistake that leaves the picture looking fine and the detector finding
- * nothing.
+ * So this returns the head end of the box — the top `share` of it, and the
+ * body's own width, which is used only to say where the middle is. Making
+ * that region square is deliberately NOT done here. See `squareHeadFilter`.
  */
-export function headBox(
-  box: Box,
-  opts: { share?: number; frameAspect?: number } = {},
-): Box {
+export function headBox(box: Box, opts: { share?: number } = {}): Box {
   const share = opts.share ?? 0.45;
-  const frameAspect = opts.frameAspect ?? 16 / 9;
-
-  const height = box.height * share;
-  // Square in pixels: width * frameWidth === height * frameHeight.
-  //
-  // Taking the wider of this and the person's own box, which is what the
-  // first version of this did, defeats the whole point whenever the detection
-  // box is squat — a half-body box an inch wider than it is tall came out as a
-  // 640x426 crop, and the head was a sixth of it. The head is the head
-  // whatever shape the box around the body is, so the square wins outright
-  // and the body's width is used only to say where the middle is.
-  const width = Math.min(1, height / frameAspect);
-
-  const centreX = box.x + box.width / 2;
-  const x = Math.max(0, Math.min(centreX - width / 2, 1 - width));
+  const height = Math.min(1, box.height * share);
   const y = Math.max(0, Math.min(box.y, 1 - height));
-  return { x, y, width, height };
+  return { x: box.x, y, width: box.width, height };
 }
 
 /**
- * The crop-and-scale filter chain for cutting one person out of one frame.
+ * The crop-and-scale filter chain for a head, square in real pixels.
  *
- * Shared by the two places a frame comes from — a recorded segment and the
- * camera's live main stream — because the arithmetic is the same and only the
- * input differs.
+ * Squaring used to be done here in fractions of the frame, against an assumed
+ * 16:9. The camera this was written for records 5120x1920, which is 8:3, and
+ * the two differ by exactly 1.5 — so every crop came out 640x426 and the log
+ * read `0 face(s)` for another two days. A frame's shape is not something to
+ * assume: ffmpeg knows it, so the arithmetic belongs in the filter, where
+ * `ih` is the real frame height and a side of `ih*k` is square by
+ * construction on any camera.
+ *
+ * `ow`/`oh` are crop's own output dimensions, which is what lets the offsets
+ * be written without repeating the side expression. Both are clamped so the
+ * square cannot run off an edge: ffmpeg answers a negative offset with no
+ * picture at all.
  */
-function cropFilter(box: Box, width: number, margin: number): string {
-  const wide = widen(box, margin);
+export function squareHeadFilter(head: Box, width: number, margin: number): string {
+  // The side, as a fraction of frame height, head plus margin on each side.
+  const side = Math.min(1, head.height * (1 + 2 * margin));
+  const centreX = head.x + head.width / 2;
+  const centreY = head.y + head.height / 2;
+  // Every comma inside an expression is escaped, because a filtergraph is
+  // split on commas first and an expression's own comma would otherwise end
+  // the filter mid-word. Verified against ffmpeg rather than assumed: the
+  // unescaped form fails with "No such filter: 'iw):min(ih*0.3400'".
+  const s = `min(ih*${side.toFixed(4)}\\,iw)`;
   return [
-    `crop=iw*${wide.width.toFixed(4)}:ih*${wide.height.toFixed(4)}` +
-      `:iw*${wide.x.toFixed(4)}:ih*${wide.y.toFixed(4)}`,
+    `crop=${s}:${s}` +
+      `:max(0\\,min(iw*${centreX.toFixed(4)}-ow/2\\,iw-ow))` +
+      `:max(0\\,min(ih*${centreY.toFixed(4)}-oh/2\\,ih-oh))`,
     // Enlarged at most twofold, never to order.
     //
     // A small face can be too small for the detector's smallest anchor while
@@ -254,8 +227,9 @@ function cropFilter(box: Box, width: number, margin: number): string {
  * The frame size is the one number that tells a small face from a bad crop. A
  * face forty pixels across can mean the subject is far away, or it can mean
  * the picture came from a 640-wide substream when the camera records at 5120 —
- * and those two call for opposite fixes. Nothing downstream needs it, so it
- * rides along as an extra field and is only ever logged.
+ * and those two call for opposite fixes. It also caught the squaring being
+ * done against an assumed 16:9 on a camera that is 8:3. Nothing downstream
+ * needs it, so it rides along as an extra field and is only ever logged.
  */
 export interface Crop extends RgbImage {
   source?: string;
@@ -361,7 +335,7 @@ export function cropPerson(opts: {
       '-ss', Math.max(0, opts.offset).toFixed(2),
       '-i', opts.segment,
       '-frames:v', '1',
-      '-vf', cropFilter(opts.box, opts.width, opts.margin ?? 0.35),
+      '-vf', squareHeadFilter(opts.box, opts.width, opts.margin ?? 0.35),
       '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
     ],
   });
@@ -388,17 +362,20 @@ export function pickFullStream(streams: StreamSpec[]): StreamSpec | undefined {
 /**
  * How much wider than the detection box to cut, when the frame is taken live.
  *
- * Larger than the 0.35 used on a recording, and for a reason worth writing
- * down: a recorded frame is the moment the detector looked at, whereas a live
- * grab happens a second or two later, after an RTSP connect and a wait for the
- * first keyframe. The person has moved in that time. A walking adult covers
- * two or three metres, which in a driveway shot is a sizeable part of the
- * frame, so the box the detector gave is only approximately where they now
- * are. Widening trades a slightly smaller face for not cutting the head off
- * entirely — and a head is still around a fifth of this crop, comfortably
- * above the fraction below which a "face" is really a pattern in the blur.
+ * A live grab happens a second or two after the detection that triggered it,
+ * once an RTSP connect and a wait for the first keyframe are done, and the
+ * person has moved in that time — so the box the detector gave is only
+ * approximately where they now are. The margin buys back that drift, and
+ * trades a slightly smaller face for not cutting the head off entirely.
+ *
+ * It was 0.6 while the crop was secretly 1.5 times wider than it was tall,
+ * which made the area more than three times what it should have been. With
+ * the square honest, the same 0.6 would still hand the detector a frame 2.2
+ * times the head band — most of the person — and the face back down into the
+ * blur. The same 0.35 the recording path uses is enough for a second of
+ * walking and leaves the head a usable share of the picture.
  */
-export const LIVE_MARGIN = 0.6;
+export const LIVE_MARGIN = 0.35;
 
 /**
  * Cut one person out of a frame taken from the camera, right now.
@@ -443,7 +420,7 @@ export function cropFromStream(opts: {
       ...(isRtsp ? ['-rtsp_transport', opts.transport ?? 'tcp'] : []),
       '-i', opts.url,
       '-frames:v', '1',
-      '-vf', cropFilter(opts.box, opts.width, opts.margin ?? LIVE_MARGIN),
+      '-vf', squareHeadFilter(opts.box, opts.width, opts.margin ?? LIVE_MARGIN),
       '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
     ],
   });

@@ -32,7 +32,7 @@ import {
   LIVE_MARGIN,
   pickFullStream,
   SegmentIndex,
-  widen,
+  squareHeadFilter,
 } from '../plugins/recognise-faces/dist/frames.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -215,32 +215,6 @@ test('a moment in a recording gap has no frame', () => {
   // Just inside the segment is still fine.
   const inside = new Date(2026, 11, 1, 13, 0, 25).getTime();
   assert.deepEqual(chooseSegment(names, inside), { name: '20261201-130020.mp4', offset: 5 });
-});
-
-test('a person box is widened before cropping, and stays inside the frame', () => {
-  // A person's head is a small part at the top of their box, and a detector
-  // trained on centred faces does badly with one at the very edge.
-  const close = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs ${b}`);
-
-  const middle = widen({ x: 0.4, y: 0.4, width: 0.2, height: 0.2 }, 0.5);
-  close(middle.x, 0.3, 'x');
-  close(middle.y, 0.3, 'y');
-  close(middle.width, 0.4, 'width');
-  close(middle.height, 0.4, 'height');
-
-  // Against the top-left corner there is nothing outside the frame to take,
-  // so the same amount of context is taken from inside it instead.
-  const corner = widen({ x: 0, y: 0, width: 0.2, height: 0.2 }, 0.5);
-  close(corner.x, 0, 'x');
-  close(corner.y, 0, 'y');
-  close(corner.width, 0.4, 'width');
-  close(corner.height, 0.4, 'height');
-
-  // And nothing may run off the far edge, which would make ffmpeg's crop
-  // filter fail rather than clamp.
-  const edge = widen({ x: 0.9, y: 0.9, width: 0.1, height: 0.1 }, 1);
-  assert.ok(edge.x + edge.width <= 1 + 1e-9, `${edge.x} + ${edge.width}`);
-  assert.ok(edge.y + edge.height <= 1 + 1e-9);
 });
 
 /**
@@ -474,16 +448,12 @@ test('a camera that never sends a frame does not hang the grab', async () => {
   assert.ok(Date.now() - started < 10_000, 'it gave up rather than waiting forever');
 });
 
-test('the live crop is widened further than the recorded one', () => {
-  // A live frame arrives a second or two after the detection that asked for
-  // it, by which time the person has moved; the recording is the moment
-  // itself. So the live margin is the larger of the two, and a head is still
-  // a large enough part of the crop to clear MIN_FACE_FRACTION (0.12).
-  assert.ok(LIVE_MARGIN > 0.35);
-  const box = { x: 0.4, y: 0.4, width: 0.1, height: 0.2 };
-  const wide = widen(box, LIVE_MARGIN);
-  const headShareOfCrop = (0.25 * box.width * 1.7) / wide.width;
-  assert.ok(headShareOfCrop > 0.12, `a head is ${headShareOfCrop.toFixed(2)} of the crop`);
+test('the live margin matches the recorded one, deliberately', () => {
+  // It used to be larger, to buy back the second of walking between the
+  // detection and the live grab. That was set while the crop was secretly
+  // 1.5x wider than tall; with the square honest, the old 0.6 handed the
+  // detector 2.2 times the head band and put the face back into the blur.
+  assert.equal(LIVE_MARGIN, 0.35);
 });
 
 /**
@@ -494,26 +464,35 @@ test('the live crop is widened further than the recorded one', () => {
  * looked at was padding, and the head was scaled down along with the legs.
  * Every pass read "0 face(s)".
  */
-test('the head crop is square in pixels, not in fractions of the frame', () => {
-  // A standing person: a tenth of the frame wide, half of it tall.
+test('the head crop is squared by ffmpeg, on the real frame, not here', () => {
+  // This used to assert that headBox itself produced a square, against an
+  // assumed 16:9. It held for a 16:9 camera and was wrong for every other
+  // one: on the 5120x1920 (8:3) recorder this was written for, the same
+  // maths came out 1.5x too wide and the detector read "0 face(s)" for two
+  // days. headBox now returns the head band only, and the squaring is an
+  // expression in `ih` that ffmpeg evaluates against the actual frame.
   const person = { x: 0.4, y: 0.2, width: 0.1, height: 0.5 };
-  const head = headBox(person, { frameAspect: 16 / 9 });
+  const head = headBox(person);
 
-  // Square in pixels on a 5120x2880 frame.
-  const wide = head.width * 5120;
-  const tall = head.height * 2880;
-  assert.ok(Math.abs(wide - tall) < 1, `${wide.toFixed(0)}x${tall.toFixed(0)} is not square`);
+  const filter = squareHeadFilter(head, 640, 0.35);
+  const crop = filter.split(/(?<!\\),/).find((part) => part.startsWith('crop='));
+  const [w, h] = crop.slice('crop='.length).split(':');
+  assert.equal(w, h);
 
-  // It is the head end, and it is centred on the person.
-  assert.equal(head.y, person.y);
-  assert.ok(head.height < person.height);
-  assert.ok(Math.abs((head.x + head.width / 2) - (person.x + person.width / 2)) < 1e-9);
-
-  // And it is a far better use of a 640x640 input than the body was: the
-  // body's aspect wastes most of the square, the head's wastes none.
-  const bodyWaste = 1 - Math.min(person.width * 5120, person.height * 2880) /
-    Math.max(person.width * 5120, person.height * 2880);
-  assert.ok(bodyWaste > 0.5, 'the whole-body crop wastes over half the input');
+  // The side is a fraction of frame height, so work out what it comes to on
+  // the shapes that matter and check it fits inside each of them. The old
+  // maths could not state this at all, because it needed an aspect it did
+  // not have.
+  const sideFraction = person.height * 0.45 * (1 + 2 * 0.35); // 0.3825
+  for (const [fw, fh] of [
+    [5120, 1920], // the recorder this was written for, 8:3
+    [1920, 1080], // ordinary 16:9
+    [2560, 2560], // square, which breaks any assumed aspect
+  ]) {
+    const px = Math.min(sideFraction * fh, fw);
+    assert.ok(px <= fw + 1e-9 && px <= fh + 1e-9, `${fw}x${fh} gave a ${px}px side`);
+    assert.ok(px > 0, `${fw}x${fh} gave nothing to crop`);
+  }
 });
 
 test('a head crop never leaves the frame', () => {
@@ -532,38 +511,40 @@ test('a head crop never leaves the frame', () => {
   }
 });
 
-test('a squat person box still gives a square head crop', () => {
-  // The bug that cost a release. A box wider than it is tall — someone close
-  // to the camera, or caught half out of frame — used to keep its own width,
-  // and the crop came out 640x426 with the head a sixth of it. On the camera
-  // this was found on, four real faces were detected at 32 to 44 pixels wide
-  // and every one of them was thrown out for being too small.
-  const squat = { x: 0.2, y: 0.1, width: 0.5, height: 0.4 };
-  const head = headBox(squat);
-  const aspect = 16 / 9;
-  assert.ok(
-    Math.abs(head.width * aspect - head.height) < 1e-9,
-    `${head.width} by ${head.height} is not square in pixels`,
-  );
-  assert.ok(head.width < squat.width, 'the head should be narrower than the body');
-  // Still centred on the body, so the face is in the middle of the crop.
-  assert.ok(
-    Math.abs(head.x + head.width / 2 - (squat.x + squat.width / 2)) < 1e-9,
-    'off centre',
-  );
+test('the crop filter is square in real pixels, on any frame shape', () => {
+  // The bug that cost two days. Squaring was done here, in fractions of the
+  // frame, against an assumed 16:9. The camera records 5120x1920 — 8:3 — and
+  // the two differ by exactly 1.5, so every crop came out 640x426 and every
+  // pass read "0 face(s)". The fix is to not know the frame's shape: ffmpeg
+  // does, so both sides of the square are the same expression in `ih`.
+  const filter = squareHeadFilter({ x: 0.2, y: 0.1, width: 0.5, height: 0.2 }, 640, 0.35);
+  // Split on unescaped commas only: the expressions carry escaped ones.
+  const crop = filter.split(/(?<!\\),/).find((part) => part.startsWith('crop='));
+  assert.ok(crop, `no crop in ${filter}`);
+
+  const [w, h] = crop.slice('crop='.length).split(':');
+  assert.equal(w, h, 'the two sides must be the same expression to be square');
+  assert.ok(w.includes('ih'), `the side must come from the frame height: ${w}`);
+  assert.ok(!w.includes('iw*'), `the side must not be derived from the width: ${w}`);
 });
 
-test('a head crop is square in pixels whatever shape the body box is', () => {
-  const aspect = 16 / 9;
-  for (const box of [
-    { x: 0.1, y: 0.1, width: 0.05, height: 0.6 }, // far away, standing
-    { x: 0.4, y: 0.0, width: 0.3, height: 0.9 }, // close, standing
-    { x: 0.0, y: 0.5, width: 0.6, height: 0.2 }, // squat, against an edge
-  ]) {
-    const head = headBox(box);
-    assert.ok(
-      Math.abs(head.width * aspect - head.height) < 1e-9,
-      `${JSON.stringify(box)} gave ${head.width} by ${head.height}`,
-    );
-  }
+test('the crop filter sizes the square from the head band and the margin', () => {
+  // head.height * (1 + 2 * margin) = 0.2 * 1.7 = 0.34
+  const filter = squareHeadFilter({ x: 0.2, y: 0.1, width: 0.5, height: 0.2 }, 640, 0.35);
+  assert.ok(filter.includes('ih*0.3400'), `expected a 0.34 side in ${filter}`);
+
+  // And it never asks for more than the whole frame.
+  const huge = squareHeadFilter({ x: 0, y: 0, width: 1, height: 1 }, 640, 2);
+  assert.ok(huge.includes('ih*1.0000'), `expected a clamped side in ${huge}`);
+});
+
+test('the head band is the top share of the body box, centred on it', () => {
+  const body = { x: 0.2, y: 0.1, width: 0.5, height: 0.4 };
+  const head = headBox(body);
+  assert.ok(Math.abs(head.height - 0.4 * 0.45) < 1e-9, `height ${head.height}`);
+  assert.equal(head.y, body.y, 'the head is at the top of the body box');
+  assert.ok(
+    Math.abs(head.x + head.width / 2 - (body.x + body.width / 2)) < 1e-9,
+    'off centre',
+  );
 });
