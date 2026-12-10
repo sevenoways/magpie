@@ -1,0 +1,308 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { redactSecrets } from '@magpie/pipeline';
+import type { StreamSpec } from '@magpie/sdk';
+
+/**
+ * Keeping a recent full-resolution frame, so one is already in hand.
+ *
+ * The face path used to go and fetch a frame from the camera when an event
+ * arrived. Measured on a Reolink main stream, that took about seven seconds:
+ * an RTSP connect, then a wait for the next keyframe of a 5120x1920 stream.
+ * By then the person had walked on. The crops were geometrically perfect and
+ * held tarmac, and the log said `0 face(s)` with nothing to suggest the
+ * picture was from a different moment — which is the worst kind of bug, and
+ * cost three releases of checking arithmetic that was never wrong.
+ *
+ * So the connection is held open instead and the newest frames are kept. An
+ * event then picks the frame nearest its own timestamp out of memory, which
+ * is not merely faster: it can reach *backwards*, to a frame from before the
+ * event was announced. Detection itself runs a few seconds behind the camera,
+ * so the moment worth looking at has usually already gone past by the time
+ * anyone asks for it.
+ */
+
+/** One kept frame: JPEG bytes, and when they reached us. */
+export interface WarmFrame {
+  /** Host clock, as the frame left ffmpeg. */
+  at: number;
+  jpeg: Buffer;
+}
+
+/**
+ * Cut concatenated JPEGs out of a stream of bytes.
+ *
+ * `image2pipe` writes one JPEG after another with nothing in between, so the
+ * boundary has to be found in the data. End-of-image is the marker to look
+ * for rather than start-of-image: splitting on the *next* frame's start would
+ * hold every frame back until its successor arrived, which on a stream of
+ * keyframes means a delay of a whole GOP — reintroducing, in a smaller way,
+ * the very staleness this exists to remove.
+ *
+ * FFD9 cannot occur inside entropy-coded data: a literal FF there is always
+ * stuffed as FF00, and the only other markers permitted mid-scan are the
+ * restarts FFD0-FFD7. ffmpeg's mjpeg encoder writes no EXIF thumbnail, so
+ * there is no embedded image to contain a second end marker either.
+ *
+ * Pure, so the framing can be tested without a camera. Getting it wrong
+ * yields truncated JPEGs that ffmpeg rejects one at a time, which looks
+ * exactly like a flaky camera.
+ */
+export function splitJpegs(buf: Buffer): { frames: Buffer[]; rest: Bytes } {
+  const frames: Buffer[] = [];
+  let from = 0;
+  for (;;) {
+    const end = buf.indexOf(EOI, from);
+    if (end === -1) break;
+    const frame = buf.subarray(from, end + EOI.length);
+    // A fragment that does not begin with the start marker is debris from a
+    // restart or a partial write, and is dropped rather than handed on.
+    if (frame.length > EOI.length && frame[0] === 0xff && frame[1] === 0xd8) frames.push(frame);
+    from = end + EOI.length;
+  }
+  return { frames, rest: buf.subarray(from) };
+}
+
+const EOI = Buffer.from([0xff, 0xd9]);
+
+/** A Buffer however it was made: slicing and concatenating one does not
+ *  promise the unshared backing store the bare `Buffer` type asks for. */
+type Bytes = Buffer<ArrayBufferLike>;
+
+/**
+ * How many frames to keep, and for how long.
+ *
+ * These bound memory on a Raspberry Pi more than they bound time. A keyframe
+ * of a 5120x1920 stream is most of a megabyte, and this runs per camera
+ * beside Home Assistant on four gigabytes, so the count is what matters and
+ * it is deliberately small. Six keyframes is twenty-odd seconds of history at
+ * a typical four-second GOP and six seconds at the shortest, and the reach
+ * actually needed is the few seconds detection runs behind the camera.
+ */
+const KEEP_FRAMES = 6;
+const KEEP_MS = 30_000;
+
+/** Longest a frame may be from the moment asked for and still be used. */
+export const NEAREST_MS = 6_000;
+
+/**
+ * How long to wait before restarting a reader that stopped.
+ *
+ * A camera that is off, or a URL that is wrong, should not become a spawn
+ * loop: this is a long-lived connection whose failure is not urgent, because
+ * the direct grab is still there as a fallback. Backs off to a minute.
+ */
+const RETRY_MS = 5_000;
+const RETRY_MAX_MS = 60_000;
+
+/**
+ * The frame closest to a moment, or nothing if the closest is still too far.
+ *
+ * Pure, because this is where the whole fix lives and it has two ways to be
+ * quietly wrong: preferring the newest frame reintroduces the staleness that
+ * caused the bug, and dropping the `withinMs` check would hand back a frame
+ * from minutes ago as though it were the moment asked for. Neither shows up
+ * in a log — both just produce crops of empty tarmac.
+ */
+export function nearestFrame(
+  frames: readonly WarmFrame[],
+  atMs: number,
+  withinMs: number,
+): WarmFrame | undefined {
+  let best: WarmFrame | undefined;
+  let bestGap = Infinity;
+  for (const frame of frames) {
+    const gap = Math.abs(frame.at - atMs);
+    if (gap < bestGap) {
+      best = frame;
+      bestGap = gap;
+    }
+  }
+  return best && bestGap <= withinMs ? best : undefined;
+}
+
+/**
+ * The frames worth keeping, oldest first.
+ *
+ * Always leaves one behind however old it is: a camera with a long keyframe
+ * interval, or one that has gone quiet, is better served by a stale frame
+ * the log can report the age of than by nothing at all, which falls back to
+ * a fetch that is staler still.
+ */
+export function keepRecent(frames: readonly WarmFrame[], now: number): WarmFrame[] {
+  const kept = frames.slice(Math.max(0, frames.length - KEEP_FRAMES));
+  while (kept.length > 1 && now - kept[0]!.at > KEEP_MS) kept.shift();
+  return kept;
+}
+
+/**
+ * One held-open connection to one camera stream.
+ *
+ * Only keyframes are decoded (`-skip_frame nokey`). That is the whole reason
+ * this is affordable: a full decode of a 10-megapixel stream at 15fps would
+ * be out of the question on this hardware, while one keyframe every few
+ * seconds is a few percent of a core. The JPEG re-encode is kept cheap for
+ * the same reason, and the quality only has to survive a crop around a head.
+ */
+export class WarmStream {
+  private child?: ChildProcessWithoutNullStreams;
+  private pending: Bytes = Buffer.alloc(0);
+  private frames: WarmFrame[] = [];
+  private retry = RETRY_MS;
+  private timer?: NodeJS.Timeout;
+  private stopped = false;
+
+  constructor(
+    private readonly opts: {
+      ffmpegPath: string;
+      url: string;
+      transport?: 'tcp' | 'udp';
+      /** Told about trouble, not about every frame. */
+      onProblem?: (why: string) => void;
+    },
+  ) {}
+
+  /** Frames currently held, oldest first. Exposed for logging and tests. */
+  get held(): readonly WarmFrame[] {
+    return this.frames;
+  }
+
+  get running(): boolean {
+    return this.child !== undefined;
+  }
+
+  start(): void {
+    this.stopped = false;
+    if (this.child) return;
+    const isRtsp = this.opts.url.startsWith('rtsp');
+    const child = spawn(this.opts.ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      ...(isRtsp ? ['-rtsp_transport', this.opts.transport ?? 'tcp'] : []),
+      // An input option: it tells the decoder to throw non-keyframes away
+      // before decoding them, which is where the saving is.
+      '-skip_frame', 'nokey',
+      '-i', this.opts.url,
+      '-an', '-sn', '-dn',
+      // Without this ffmpeg pads the output back up to the stream's declared
+      // frame rate by repeating frames, which would be fifteen copies of
+      // every keyframe.
+      '-fps_mode', 'passthrough',
+      '-q:v', '5',
+      '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1',
+    ]);
+    this.child = child;
+
+    child.stdout.on('data', (chunk: Buffer) => this.take(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      const why = redactSecrets(chunk.toString('utf8').trim());
+      if (why) this.opts.onProblem?.(why);
+    });
+    child.on('error', (err) => {
+      this.opts.onProblem?.(redactSecrets(err.message));
+      this.ended(child);
+    });
+    child.on('close', () => this.ended(child));
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    const child = this.child;
+    this.child = undefined;
+    child?.kill('SIGKILL');
+    this.frames = [];
+    this.pending = Buffer.alloc(0);
+  }
+
+  /**
+   * The held frame closest to a moment, if one is close enough.
+   *
+   * Closest rather than newest, because the moment asked for is in the past:
+   * an event is announced after detection has run on a frame that the camera
+   * sent some seconds earlier. The newest frame is the wrong one to hand back
+   * for exactly the reason the direct grab was.
+   */
+  nearest(atMs: number, withinMs = NEAREST_MS): WarmFrame | undefined {
+    return nearestFrame(this.frames, atMs, withinMs);
+  }
+
+  private take(chunk: Buffer): void {
+    this.pending = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
+    const { frames, rest } = splitJpegs(this.pending);
+    this.pending = rest;
+    if (frames.length === 0) return;
+    // A connection that produced a frame is a working connection, whatever
+    // it did before.
+    this.retry = RETRY_MS;
+    const at = Date.now();
+    for (const jpeg of frames) this.frames.push({ at, jpeg });
+    this.prune(at);
+  }
+
+  private prune(now: number): void {
+    this.frames = keepRecent(this.frames, now);
+  }
+
+  private ended(child: ChildProcessWithoutNullStreams): void {
+    if (this.child !== child) return;
+    this.child = undefined;
+    this.pending = Buffer.alloc(0);
+    if (this.stopped) return;
+    this.timer = setTimeout(() => this.start(), this.retry);
+    // Unref so a reader waiting to retry never holds the process open.
+    this.timer.unref?.();
+    this.retry = Math.min(this.retry * 2, RETRY_MAX_MS);
+  }
+}
+
+/**
+ * The warm readers, one per camera.
+ *
+ * Keyed by camera rather than by URL so that a camera whose stream details
+ * change is replaced rather than quietly run twice.
+ */
+export class WarmFrames {
+  private readers = new Map<string, { url: string; stream: WarmStream }>();
+
+  constructor(
+    private readonly opts: {
+      ffmpegPath: string;
+      onProblem?: (cameraId: string, why: string) => void;
+    },
+  ) {}
+
+  /** Start a reader for this camera, or leave the running one alone. */
+  ensure(cameraId: string, spec: StreamSpec): void {
+    const existing = this.readers.get(cameraId);
+    if (existing) {
+      if (existing.url === spec.url) return;
+      existing.stream.stop();
+    }
+    const stream = new WarmStream({
+      ffmpegPath: this.opts.ffmpegPath,
+      url: spec.url,
+      transport: spec.transport,
+      onProblem: (why) => this.opts.onProblem?.(cameraId, why),
+    });
+    this.readers.set(cameraId, { url: spec.url, stream });
+    stream.start();
+  }
+
+  nearest(cameraId: string, atMs: number, withinMs?: number): WarmFrame | undefined {
+    return this.readers.get(cameraId)?.stream.nearest(atMs, withinMs);
+  }
+
+  /** How many frames are held for a camera. For the log, not for logic. */
+  heldFor(cameraId: string): number {
+    return this.readers.get(cameraId)?.stream.held.length ?? 0;
+  }
+
+  get cameras(): string[] {
+    return [...this.readers.keys()];
+  }
+
+  stopAll(): void {
+    for (const { stream } of this.readers.values()) stream.stop();
+    this.readers.clear();
+  }
+}

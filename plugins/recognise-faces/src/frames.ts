@@ -247,9 +247,19 @@ function runCrop(opts: {
   width: number;
   timeoutMs: number;
   what: string;
+  /** Fed to ffmpeg's stdin, for an input of `pipe:0`. */
+  input?: Buffer;
 }): Promise<Crop> {
   return new Promise((resolve, reject) => {
     const child = spawn(opts.ffmpegPath, opts.args);
+    if (opts.input) {
+      // ffmpeg closes stdin as soon as it has the one frame it was asked
+      // for, so the tail of a write can land on a closed pipe. That is the
+      // normal ending here, not a failure: the exit code is what says
+      // whether the crop worked.
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.input);
+    }
     const chunks: Buffer[] = [];
     const errors: Buffer[] = [];
     let killed = false;
@@ -487,4 +497,62 @@ export function faceViewBox(
   const left = Math.max(0, Math.min(Math.round(centreX - side / 2), image.width - side));
   const top = Math.max(0, Math.min(Math.round(centreY - side / 2), image.height - side));
   return { left, top, width: side, height: side };
+}
+
+/**
+ * Cut a head out of a frame that is already in hand.
+ *
+ * The same square-in-real-pixels arithmetic as the live grab, run against a
+ * JPEG held in memory instead of against an RTSP connection that has to be
+ * made first. ffmpeg still does the geometry, so a warm frame and a fetched
+ * one are cropped identically and only their timing differs — which is the
+ * whole point, and also what makes the two comparable when something looks
+ * wrong.
+ */
+export function cropFromJpeg(opts: {
+  ffmpegPath: string;
+  jpeg: Buffer;
+  box: Box;
+  width: number;
+  timeoutMs?: number;
+  margin?: number;
+}): Promise<Crop> {
+  return runCrop({
+    ffmpegPath: opts.ffmpegPath,
+    width: opts.width,
+    timeoutMs: opts.timeoutMs ?? 10_000,
+    what: 'cropping a held frame',
+    input: opts.jpeg,
+    // No -nostdin: the frame arrives that way.
+    args: [
+      '-hide_banner', '-loglevel', 'info',
+      '-f', 'image2pipe', '-i', 'pipe:0',
+      '-frames:v', '1',
+      '-vf', squareHeadFilter(opts.box, opts.width, opts.margin ?? LIVE_MARGIN),
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ],
+  });
+}
+
+/** A held frame whole, for the same debugging reasons as `wholeFromStream`. */
+export function wholeFromJpeg(opts: {
+  ffmpegPath: string;
+  jpeg: Buffer;
+  width: number;
+  timeoutMs?: number;
+}): Promise<Crop> {
+  return runCrop({
+    ffmpegPath: opts.ffmpegPath,
+    width: opts.width,
+    timeoutMs: opts.timeoutMs ?? 10_000,
+    what: 'reading a held frame',
+    input: opts.jpeg,
+    args: [
+      '-hide_banner', '-loglevel', 'info',
+      '-f', 'image2pipe', '-i', 'pipe:0',
+      '-frames:v', '1',
+      '-vf', `scale=${opts.width}:-2`,
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ],
+  });
 }

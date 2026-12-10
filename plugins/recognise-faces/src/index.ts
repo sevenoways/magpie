@@ -12,7 +12,9 @@ import type {
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
 import {
   cropFromStream,
+  cropFromJpeg,
   wholeFromStream,
+  wholeFromJpeg,
   cropPerson,
   faceViewBox,
   findSegment,
@@ -22,6 +24,7 @@ import {
   type Box,
   type Crop,
 } from './frames.js';
+import { WarmFrames } from './warm.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
@@ -73,6 +76,18 @@ interface FaceSettings {
    * storage, oldest pruned past DEBUG_CROPS_KEPT.
    */
   debugCrops?: boolean;
+  /**
+   * Hold a connection to each camera open, keeping the newest frames.
+   *
+   * On unless explicitly turned off, because without it the face path is
+   * close to useless: fetching a frame when an event arrives takes about
+   * seven seconds on a 5120x1920 stream, and the person is no longer where
+   * the detector saw them. Only keyframes are decoded, so the cost is a few
+   * percent of a core per camera rather than a full decode. Turn it off if
+   * that is still too much on your hardware — the direct grab remains as the
+   * fallback, late frames and all.
+   */
+  warmFrames?: boolean;
 }
 
 interface UnknownFace {
@@ -168,6 +183,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private host?: PluginHost;
   private unsubscribe: Array<() => void> = [];
   private scan?: { done: number; total: number; found: number };
+  /** Held-open readers keeping a recent frame per camera. */
+  private warm?: WarmFrames;
   /** Person events whose footage has not been written yet. */
   private waiting: FaceEvent[] = [];
 
@@ -237,11 +254,59 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       }),
       host.on('recording.segment', (segment) => this.onSegment(segment)),
     );
+
+    if (this.settings.warmFrames !== false) {
+      this.warm = new WarmFrames({
+        ffmpegPath: host.config.ffmpegPath,
+        // Debug, not warn: a reader that drops is not an incident. The
+        // direct grab still answers, and the reader retries by itself.
+        onProblem: (cameraId, why) => host.log.debug(`warm reader for ${cameraId}: ${why}`),
+      });
+      // Cameras are provided by other plugins, which may not have registered
+      // theirs by the time this one loads. So open the readers now for
+      // whatever exists, and again whenever the set of devices changes.
+      this.unsubscribe.push(host.on('devices.changed', () => void this.openWarmReaders()));
+      void this.openWarmReaders();
+    }
+  }
+
+  /**
+   * Open a held connection to every configured camera's full stream.
+   *
+   * Idempotent, because it runs on every device change. Eager rather than
+   * on first sighting: a reader started by the event that needed it is a
+   * reader that was not there when it mattered, and the first person of the
+   * day is as worth recognising as the tenth.
+   */
+  private async openWarmReaders(): Promise<void> {
+    const host = this.host;
+    const warm = this.warm;
+    if (!host || !warm) return;
+    for (const camera of host.config.cameras) {
+      if (camera.enabled === false) continue;
+      const device = host.getDevice<VideoCamera>(camera.id);
+      if (!device?.getStreams) continue;
+      let stream: StreamSpec | undefined;
+      try {
+        stream = pickFullStream(await device.getStreams());
+      } catch (err) {
+        host.log.debug(`could not ask ${camera.id} for its streams: ${(err as Error).message}`);
+        continue;
+      }
+      if (!stream) continue;
+      const already = warm.cameras.includes(camera.id);
+      warm.ensure(camera.id, stream);
+      if (!already) {
+        host.log.info(`holding a frame from ${camera.id} ${describeStream(stream)}, for faces`);
+      }
+    }
   }
 
   async onUnload(): Promise<void> {
     for (const off of this.unsubscribe) off();
     this.unsubscribe = [];
+    this.warm?.stopAll();
+    this.warm = undefined;
     await this.save();
   }
 
@@ -281,53 +346,90 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     if (!stream) return;
 
     const head = headBox(event.box);
-    let image: Crop;
-    try {
-      image = await cropFromStream({
-        ffmpegPath: this.host.config.ffmpegPath,
-        url: stream.url,
-        transport: stream.transport,
-        box: head,
-        width: CROP_WIDTH,
-      });
-    } catch (err) {
-      // Redacted upstream, so this cannot publish the camera password.
-      this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
-      return;
-    }
 
-    // The frame the crop was cut from, kept beside it. Only in debug mode,
-    // and only here, because this is the path where the crop's field of
-    // view is in doubt: the detector works on a forced 640x360 and the
-    // crop is cut from whatever the main stream really is.
-    if (this.settings.debugCrops) {
+    // A frame already in hand, from as near the detection as one was kept.
+    //
+    // Nearest rather than newest: detection runs a few seconds behind the
+    // camera, so by the time an event is announced the moment worth looking
+    // at is already in the past. Fetching one instead takes about seven
+    // seconds on this stream, which is why that path is now the fallback and
+    // not the way it is normally done.
+    const warm = this.warm?.nearest(event.cameraId, event.startedAt);
+    const ffmpegPath = this.host.config.ffmpegPath;
+    let image: Crop;
+    let from: string;
+    if (warm) {
       try {
-        const whole = await wholeFromStream({
-          ffmpegPath: this.host.config.ffmpegPath,
+        image = await cropFromJpeg({ ffmpegPath, jpeg: warm.jpeg, box: head, width: CROP_WIDTH });
+      } catch (err) {
+        this.host.log.debug(`could not crop the held frame for ${event.id}: ${(err as Error).message}`);
+        return;
+      }
+      from = 'the camera';
+      if (this.settings.debugCrops) {
+        try {
+          await this.keepDebugCrop(
+            event,
+            await wholeFromJpeg({ ffmpegPath, jpeg: warm.jpeg, width: CROP_WIDTH }),
+            'whole-frame',
+          );
+        } catch (err) {
+          this.host.log.debug(`no whole frame for ${event.id}: ${(err as Error).message}`);
+        }
+      }
+    } else {
+      try {
+        image = await cropFromStream({
+          ffmpegPath,
           url: stream.url,
           transport: stream.transport,
+          box: head,
           width: CROP_WIDTH,
         });
-        await this.keepDebugCrop(event, whole, 'whole-frame');
       } catch (err) {
-        this.host.log.debug(`no whole frame for ${event.id}: ${(err as Error).message}`);
+        // Redacted upstream, so this cannot publish the camera password.
+        this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
+        return;
+      }
+      from = 'a fetched frame';
+      if (this.settings.debugCrops) {
+        try {
+          const whole = await wholeFromStream({
+            ffmpegPath,
+            url: stream.url,
+            transport: stream.transport,
+            width: CROP_WIDTH,
+          });
+          await this.keepDebugCrop(event, whole, 'whole-frame');
+        } catch (err) {
+          this.host.log.debug(`no whole frame for ${event.id}: ${(err as Error).message}`);
+        }
       }
     }
 
-    // What the crop was cut from, and out of what.
+    // What the crop was cut from, out of what, and from when.
     //
     // A face forty pixels wide can mean the subject was far away or that the
     // frame came from the small stream, and the two need opposite fixes. The
     // frame size settles it; the box and the stream's own flags say whether
     // the right picture was asked for in the first place. Guessing between
     // these cost two releases.
+    //
+    // The offset is here because guessing about *time* cost three more: a
+    // crop at the right coordinates of the wrong second is empty and looks
+    // perfectly sane. Signed on purpose — a frame from before the event is
+    // the normal and wanted case, and only the size of the number is cause
+    // for concern.
+    const when = warm
+      ? `held frame ${offsetFrom(event.startedAt, warm.at)} (${this.warm?.heldFor(event.cameraId) ?? 0} kept)`
+      : 'fetched now, so seconds late';
     this.host.log.debug(
       `live frame for ${event.id}: source ${image.source ?? 'unknown'}, ` +
-        `stream ${describeStream(stream)}, ` +
+        `stream ${describeStream(stream)}, ${when}, ` +
         `person ${describeBox(event.box)}, head ${describeBox(head)}`,
     );
 
-    await this.consider(event, image, MIN_FACE_FRACTION, 'the camera');
+    await this.consider(event, image, MIN_FACE_FRACTION, from);
   }
 
   /** Look at a live event's snapshot, if it was a person. */
@@ -852,6 +954,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     await mkdir(this.storageDir, { recursive: true });
     await writeFile(this.storePath, JSON.stringify(this.store, null, 2), 'utf8');
   }
+}
+
+/**
+ * How far a frame sits from the moment wanted, signed and in seconds.
+ *
+ * Negative is before the event, which is the ordinary case and the useful
+ * one. Spelled out rather than left as two timestamps to subtract in your
+ * head at the point where a mistake is least visible.
+ */
+function offsetFrom(wantedAt: number, frameAt: number): string {
+  const seconds = (frameAt - wantedAt) / 1000;
+  return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(1)}s from the event`;
 }
 
 /** A box as whole percentages, which is all the log needs it to be. */

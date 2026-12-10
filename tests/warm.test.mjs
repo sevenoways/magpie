@@ -1,0 +1,99 @@
+/**
+ * Holding a recent frame, so the face path is not looking seconds too late.
+ *
+ * The bug these guard against produced no error and no warning. A crop taken
+ * at exactly the right coordinates of a frame seven seconds after the
+ * detection is a picture of empty road, and the log reads `0 face(s)` — the
+ * same thing it reads when nobody was there. So the two pieces of logic that
+ * decide *which* frame gets cropped are tested directly, because nothing
+ * downstream will ever complain about them.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { splitJpegs, nearestFrame, keepRecent } from '../plugins/recognise-faces/dist/warm.js';
+
+/** A stand-in JPEG: the real markers, arbitrary innards. */
+const jpeg = (body) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(body), Buffer.from([0xff, 0xd9])]);
+
+test('splitJpegs cuts concatenated frames apart', () => {
+  const a = jpeg('one');
+  const b = jpeg('two');
+  const { frames, rest } = splitJpegs(Buffer.concat([a, b]));
+  assert.equal(frames.length, 2);
+  assert.deepEqual(frames[0], a);
+  assert.deepEqual(frames[1], b);
+  assert.equal(rest.length, 0);
+});
+
+test('splitJpegs holds back a frame that has not finished arriving', () => {
+  const whole = jpeg('done');
+  const partial = Buffer.from([0xff, 0xd8, 0xff, 0x11, 0x22]);
+  const { frames, rest } = splitJpegs(Buffer.concat([whole, partial]));
+  assert.equal(frames.length, 1);
+  assert.deepEqual(rest, partial);
+});
+
+test('splitJpegs emits a frame as soon as its end marker lands', () => {
+  // The point of splitting on end-of-image rather than the next start: a
+  // frame must not wait for its successor, which on a keyframe-only stream
+  // would be a whole GOP later and put the staleness straight back.
+  const { frames } = splitJpegs(jpeg('alone'));
+  assert.equal(frames.length, 1);
+});
+
+test('splitJpegs drops debris that does not start a frame', () => {
+  const junk = Buffer.from([0x00, 0x01, 0xff, 0xd9]);
+  const good = jpeg('real');
+  const { frames } = splitJpegs(Buffer.concat([junk, good]));
+  assert.equal(frames.length, 1);
+  assert.deepEqual(frames[0], good);
+});
+
+test('splitJpegs returns nothing when no frame has ended yet', () => {
+  const partial = Buffer.from([0xff, 0xd8, 0xff, 0x01]);
+  const { frames, rest } = splitJpegs(partial);
+  assert.equal(frames.length, 0);
+  assert.deepEqual(rest, partial);
+});
+
+test('nearestFrame reaches backwards, not merely to the newest frame', () => {
+  // This is the fix in one assertion. The event is announced at 10_000; the
+  // camera frame worth looking at went past at 9_800, and a newer one has
+  // arrived since. Taking the newest is what the old fetch effectively did.
+  const frames = [
+    { at: 4_000, jpeg: Buffer.from('old') },
+    { at: 9_800, jpeg: Buffer.from('wanted') },
+    { at: 13_000, jpeg: Buffer.from('newest') },
+  ];
+  assert.equal(nearestFrame(frames, 10_000, 6_000).jpeg.toString(), 'wanted');
+});
+
+test('nearestFrame refuses a frame that is too far from the moment', () => {
+  const frames = [{ at: 1_000, jpeg: Buffer.from('ancient') }];
+  assert.equal(nearestFrame(frames, 60_000, 6_000), undefined);
+});
+
+test('nearestFrame has nothing to offer before any frame has arrived', () => {
+  assert.equal(nearestFrame([], 10_000, 6_000), undefined);
+});
+
+test('keepRecent bounds how many frames are held', () => {
+  const frames = Array.from({ length: 20 }, (_, i) => ({ at: 1_000 + i, jpeg: Buffer.from(String(i)) }));
+  const kept = keepRecent(frames, 1_020);
+  assert.ok(kept.length <= 6, `kept ${kept.length}`);
+  // The newest survive: those are the ones an event can still reach.
+  assert.equal(kept.at(-1).jpeg.toString(), '19');
+});
+
+test('keepRecent drops the stale but never empties the store', () => {
+  const frames = [
+    { at: 1_000, jpeg: Buffer.from('ancient') },
+    { at: 2_000, jpeg: Buffer.from('also ancient') },
+  ];
+  const kept = keepRecent(frames, 500_000);
+  // One is left on purpose: a stale frame whose age the log reports beats
+  // falling back to a fetch, which is staler again.
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].jpeg.toString(), 'also ancient');
+});
