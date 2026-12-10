@@ -87,6 +87,12 @@ options:
   # "Reached heap limit" — then raise it to buy time, and say so, because that
   # is a bug and not a configuration problem.
   heap_mb: 0
+  # Keeps a copy of every picture the face detector is given, in
+  # <data_dir>/plugins/recognise-faces/debug-faces. For working out why a face
+  # is not being found: the log can say the crop was 640x640 and empty, but
+  # not whether the head was in it or facing the camera. Off unless you are
+  # looking at something.
+  debug_face_crops: false
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
@@ -96,3 +102,4 @@ schema:
   face_recognition: bool
   max_unknown: int(1,2000)
   heap_mb: int(0,4096)
+  debug_face_crops: bool

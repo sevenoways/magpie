@@ -109,6 +109,18 @@ async function main(): Promise<void> {
     config.record.enabled = recording === 'true';
   }
 
+  // Debug crops, for the same reason again: it is a switch you want while
+  // something is wrong, and config.yaml is not reachable on a supervised
+  // install. Off unless explicitly on, so it cannot be left filling a disk
+  // by accident.
+  const debugCrops = process.env.MAGPIE_DEBUG_FACE_CROPS;
+  if (debugCrops === 'true') {
+    config.plugins['recognise-faces'] = {
+      ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>),
+      debugCrops: true,
+    };
+  }
+
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.

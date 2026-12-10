@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -61,6 +61,17 @@ interface FaceSettings {
    * list that has grown past a lowered cap is trimmed on the next detection.
    */
   maxUnknown?: number;
+  /**
+   * Keep a copy of every picture handed to the detector.
+   *
+   * Off by default, and worth turning on only while something is wrong. The
+   * log can say a crop was 640x640 and held no face, but not whether the
+   * head was in it, facing the camera, or sharp enough to be one — and three
+   * releases were spent reasoning about geometry that a single look at the
+   * picture would have settled. Written to `debug-faces` in the plugin's own
+   * storage, oldest pruned past DEBUG_CROPS_KEPT.
+   */
+  debugCrops?: boolean;
 }
 
 interface UnknownFace {
@@ -123,6 +134,15 @@ const WAIT_FOR_FOOTAGE_MS = 3 * 60_000;
  *  person. A real head is around a quarter of it; this is well below that, and
  *  still far above the few per cent that noise produces. */
 const MIN_FACE_FRACTION = 0.12;
+
+/**
+ * How many debug crops to keep.
+ *
+ * Enough to cover a walk past the camera and still be a folder someone can
+ * look through, rather than one more thing that quietly fills a disk — which
+ * is the mistake this whole episode started with.
+ */
+const DEBUG_CROPS_KEPT = 60;
 
 /** The parts of an event that matter to a face: who to look at, when, and
  *  where in the frame. */
@@ -234,7 +254,15 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * that finds nothing and one that works.
    */
   private async examineLive(event: FaceEvent): Promise<void> {
-    if (!this.host || !event.box) return;
+    if (!this.host) return;
+    if (!event.box) {
+      // Said out loud, because this is the one way a person event can go
+      // past without a single line about it. One walk produced five events
+      // and only one live frame, and silence here is why that took a round
+      // trip to notice.
+      this.host.log.debug(`no box on ${event.id}, so there is nowhere to crop`);
+      return;
+    }
 
     const camera = this.host.getDevice<VideoCamera>(event.cameraId);
     if (!camera?.getStreams) {
@@ -355,6 +383,37 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   }
 
   /**
+   * Keep a copy of the picture the detector was given.
+   *
+   * Only when `debugCrops` is set. The filename carries the time, the event
+   * and which of the three sources it came from, because the interesting
+   * comparison is usually the same event seen live and in the recording.
+   */
+  private async keepDebugCrop(
+    event: FaceEvent,
+    image: RgbImage,
+    source: string,
+  ): Promise<void> {
+    if (!this.host) return;
+    const dir = path.join(this.storageDir, 'debug-faces');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const where = source.replace(/[^a-z0-9]+/gi, '-');
+    const file = path.join(dir, `${stamp}-${event.id.slice(0, 8)}-${where}.jpg`);
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeScene(this.host.config.ffmpegPath, image, file);
+      // Oldest first by name, because the stamp sorts lexicographically.
+      const kept = (await readdir(dir)).filter((n) => n.endsWith('.jpg')).sort();
+      for (const stale of kept.slice(0, Math.max(0, kept.length - DEBUG_CROPS_KEPT))) {
+        await rm(path.join(dir, stale), { force: true });
+      }
+    } catch (err) {
+      // Never let instrumentation break the thing it is instrumenting.
+      this.host.log.debug(`could not keep a debug crop for ${event.id}: ${(err as Error).message}`);
+    }
+  }
+
+  /**
    * Find the faces in one picture and either greet them or queue them.
    *
    * Shared by all three ways a picture arrives — a live snapshot, the
@@ -370,6 +429,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     source = 'image',
   ): Promise<void> {
     if (!this.recogniser?.ready || !this.ort || !this.host) return;
+
+    // Before the detector runs, so a picture is kept even if recognition
+    // throws — which is exactly the case you would most want to look at.
+    if (this.settings.debugCrops) await this.keepDebugCrop(event, image, source);
 
     let faces;
     try {

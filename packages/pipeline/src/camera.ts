@@ -328,7 +328,13 @@ export class CameraWorker extends EventEmitter {
   }
 
   private async finaliseClip(event: DetectionEvent): Promise<void> {
-    if (!this.recorder) return;
+    // A recorder now exists even when recording is off, so that retention
+    // still has something that knows how to prune. It has no segments
+    // though, so asking it for a clip produces one "no recorded segment
+    // covers it" warning per event — which on a busy driveway is the whole
+    // log. The flag, not the recorder's presence, is what says whether a
+    // clip is a thing that can exist.
+    if (!this.recorder || !this.opts.record.enabled) return;
     try {
       // The recorder does the waiting, because only it can tell when the
       // segment holding the event's last seconds has actually been closed.
