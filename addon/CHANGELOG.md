@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.20.0
+
+- Hold a frame from the camera, instead of fetching one too late
+
 ## 1.19.0
 
 - Release 1.19.0
