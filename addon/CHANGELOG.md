@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.22.0
+
+- Add a switch for the held-open camera connections
+
 ## 1.21.0
 
 - Stay live by dropping frames, and stop naming cars
