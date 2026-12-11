@@ -14,6 +14,7 @@ import type {
 import { FrameAssembler } from './frames.js';
 import { MotionDetector, regionsIntersectZones } from './motion.js';
 import { ObjectTracker } from './tracker.js';
+import { LatestOnly } from './latest.js';
 import { Recorder, type Segment } from './recorder.js';
 import { SupervisedFfmpeg, detectStreamArgs, encodeJpeg } from './ffmpeg.js';
 
@@ -76,9 +77,29 @@ export class CameraWorker extends EventEmitter {
 
   private latestFrame?: Buffer;
   private latestFrameAt = 0;
+  /**
+   * Frames waiting to be looked at, of which only the newest ever is.
+   *
+   * Frames arrive on a pipe and are processed on the same thread that runs
+   * inference, so whenever processing is slower than the camera, work piles
+   * up — not here, but in ffmpeg, which blocks writing to a pipe nobody is
+   * draining, stops reading RTSP, and fills its input buffer with frames
+   * that are no longer current. Draining promptly and discarding all but the
+   * newest is what keeps the picture live. See LatestOnly for the
+   * measurements that led here.
+   *
+   * In the healthy case nothing is ever dropped: frames arrive slower than
+   * they are processed, so each is taken before the next completes.
+   */
+  private readonly frames = new LatestOnly<Buffer>((frame) => {
+    if (!this.stopped) this.onFrame(frame);
+  });
   private motionActive = false;
   private lastDetectAt = 0;
   private inferenceBusy = false;
+  /** Frames skipped because inference was still running, as distinct from
+   *  those skipped to stay live. Both are reported as framesDropped. */
+  private droppedByInference = 0;
   private idleTimer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -178,9 +199,8 @@ export class CameraWorker extends EventEmitter {
     });
 
     ffmpeg.on('data', (chunk: Buffer) => {
-      for (const frame of this.assembler.push(chunk)) {
-        this.onFrame(frame);
-      }
+      for (const frame of this.assembler.push(chunk)) this.frames.offer(frame);
+      this.status.framesDropped = this.droppedByInference + this.frames.droppedCount;
     });
 
     ffmpeg.on('exit', () => {
@@ -188,6 +208,9 @@ export class CameraWorker extends EventEmitter {
       // background would read as whole-frame motion on reconnect.
       this.assembler.reset();
       this.motionDetector.reset();
+      // The held frame points into the assembler's buffer and is from before
+      // the disconnection either way.
+      this.frames.clear();
       if (!this.stopped) this.setStatus('offline', 'stream ended');
     });
 
@@ -250,7 +273,8 @@ export class CameraWorker extends EventEmitter {
     // backlog of stale frames and report detections from seconds ago, which is
     // worse than missing them.
     if (this.inferenceBusy) {
-      this.status.framesDropped++;
+      this.droppedByInference += 1;
+      this.status.framesDropped = this.droppedByInference + this.frames.droppedCount;
       return;
     }
 
@@ -403,6 +427,9 @@ export class CameraWorker extends EventEmitter {
     this.stopped = true;
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.idleTimer = undefined;
+    // The handler checks `stopped` as well, but a held frame also points into
+    // a buffer this worker is finished with.
+    this.frames.clear();
     // Close any event still open, so nothing is left dangling in the database.
     for (const { event, kind } of this.tracker.flush().events) {
       this.emit('event', { event, kind });

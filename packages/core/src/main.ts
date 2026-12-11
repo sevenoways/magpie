@@ -95,6 +95,23 @@ async function main(): Promise<void> {
     }
   }
 
+  // How sure the detector must be. Here rather than only in config.yaml for
+  // the usual reason, and because this one genuinely needs watching: it was
+  // chosen from three samples, between a car front at 0.70 and real faces at
+  // 0.87 and 0.93.
+  const faceMinScore = process.env.MAGPIE_FACE_MIN_SCORE;
+  if (faceMinScore) {
+    const score = Number(faceMinScore);
+    if (Number.isFinite(score) && score > 0 && score < 1) {
+      config.plugins['recognise-faces'] = {
+        ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>),
+        minScore: score,
+      };
+    } else {
+      logger.warn(`ignoring MAGPIE_FACE_MIN_SCORE=${faceMinScore}: expected a number between 0 and 1`);
+    }
+  }
+
   // Continuous recording, as a switch rather than something only a config
   // file can say. Magpie assumed it was the recorder of record; plenty of
   // people already own one. Pointed at a camera behind a Reolink or similar,

@@ -62,6 +62,7 @@ export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
 export MAGPIE_MAX_UNKNOWN="$(bashio::config 'max_unknown')"
+export MAGPIE_FACE_MIN_SCORE="$(bashio::config 'face_min_score')"
 export MAGPIE_DEBUG_FACE_CROPS="$(bashio::config 'debug_face_crops')"
 
 cd /app

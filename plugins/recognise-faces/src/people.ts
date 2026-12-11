@@ -16,6 +16,18 @@ export interface Person {
   name: string;
   /** Several per person: one photo of a face is one angle, one light, one day. */
   embeddings: number[][];
+  /**
+   * Paths to the crops this person was named from.
+   *
+   * Recognition does not need these — the embeddings are what matching uses,
+   * and this code used to delete the picture the moment a face was named, so
+   * that naming somebody did not put a photograph of them on the disk for
+   * good. They are kept now because a list of names with no faces beside them
+   * is hard to check: there is no way to see that "Aji" is five pictures of
+   * Aji and not three of him and two of a neighbour, which is exactly the
+   * mistake that quietly ruins recognition. Forgetting a person deletes them.
+   */
+  photos?: string[];
   createdAt: number;
 }
 

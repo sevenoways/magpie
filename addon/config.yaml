@@ -82,6 +82,11 @@ options:
   # stored footage, which turns up far more strangers at once than a day of
   # live detection does.
   max_unknown: 40
+  # How sure the face detector must be before it calls something a face. A
+  # car's headlight-and-grille front end scores about 0.7; real faces on the
+  # same camera score 0.87-0.93. Lower it if people are being missed, raise
+  # it if cars and foliage reach the naming queue.
+  face_min_score: 0.8
   # Megabytes of heap V8 may use. 0 means work it out from how much memory the
   # machine has, which is the right answer unless Magpie is aborting with
   # "Reached heap limit" — then raise it to buy time, and say so, because that
@@ -101,5 +106,6 @@ schema:
   retain_event_days: int(1,3650)
   face_recognition: bool
   max_unknown: int(1,2000)
+  face_min_score: float(0.1,0.99)
   heap_mb: int(0,4096)
   debug_face_crops: bool

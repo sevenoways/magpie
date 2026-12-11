@@ -52,6 +52,8 @@ export interface KnownPerson {
   name: string;
   /** How many faces of them are remembered. */
   examples: number;
+  /** How many pictures are kept, which is fewer than the examples. */
+  photos: number;
   createdAt: number;
 }
 

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -54,7 +54,19 @@ interface FaceSettings {
   enabled?: boolean;
   /** How alike two faces must be to count as the same person. */
   threshold?: number;
-  /** Lowest detection confidence to consider a face at all. */
+  /**
+   * Lowest detection confidence to consider a face at all.
+   *
+   * 0.8, not the 0.6 this started at. A car's front end is the most
+   * face-like thing on a driveway — headlight, grille, fog light — and one
+   * reached the naming queue at 0.70, while the two real faces from the same
+   * camera scored 0.87 and 0.93. The gap between a face and a hatchback is
+   * wide enough to sit in, so this sits in it.
+   *
+   * Three samples is thin evidence for a threshold, which is why it is an
+   * add-on option rather than a constant: raise it if cars still get through,
+   * lower it if people stop being noticed.
+   */
   minScore?: number;
   /**
    * How many unnamed faces to keep.
@@ -151,6 +163,18 @@ const WAIT_FOR_FOOTAGE_MS = 3 * 60_000;
  *  still far above the few per cent that noise produces. */
 const MIN_FACE_FRACTION = 0.12;
 
+/** See FaceSettings.minScore: above a car's front end, below a real face. */
+export const DEFAULT_MIN_SCORE = 0.8;
+
+/**
+ * How many pictures to keep per named person.
+ *
+ * Enough to see at a glance that they are all the same person, few enough
+ * that naming somebody does not build an album of them. The oldest is
+ * deleted, not merely forgotten.
+ */
+const PERSON_PHOTOS_KEPT = 4;
+
 /**
  * How many debug crops to keep.
  *
@@ -219,7 +243,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
 
     const modelsDir = path.join(host.rootDir, 'models');
-    this.recogniser = new FaceRecogniser({ modelsDir, minScore: this.settings.minScore ?? 0.6 });
+    this.recogniser = new FaceRecogniser({ modelsDir, minScore: this.settings.minScore ?? DEFAULT_MIN_SCORE });
     try {
       await this.recogniser.load(this.ort);
     } catch (err) {
@@ -815,6 +839,38 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * somebody is does not mean keeping a photograph of them. Leaving the
    * photograph behind gave away the whole point.
    */
+  /**
+   * Keep the crop a person was named from, and drop the wider scene.
+   *
+   * The file is moved out of the unknown queue's directory into the person's
+   * own, so that the queue's own housekeeping — which deletes crops as faces
+   * fall off the end — can never take a picture that is now somebody's.
+   */
+  private async keepPhoto(person: Person, face: UnknownFace): Promise<void> {
+    // The scene goes regardless: it is there to help you recognise a
+    // stranger, and once you have, it is just a photograph of your garden.
+    if (face.scene) await rm(face.scene, { force: true }).catch(() => undefined);
+    if (!face.image) return;
+
+    const dir = path.join(this.storageDir, 'people', person.id);
+    const kept = path.join(dir, `${face.id}.jpg`);
+    try {
+      await mkdir(dir, { recursive: true });
+      await rename(face.image, kept);
+    } catch {
+      // A move across devices, or a crop already gone. Either way the name
+      // is what matters and it is already recorded.
+      await rm(face.image, { force: true }).catch(() => undefined);
+      return;
+    }
+
+    person.photos = [...(person.photos ?? []), kept];
+    while (person.photos.length > PERSON_PHOTOS_KEPT) {
+      const stale = person.photos.shift();
+      if (stale) await rm(stale, { force: true }).catch(() => undefined);
+    }
+  }
+
   private async discard(face: UnknownFace): Promise<void> {
     for (const file of [face.image, face.scene]) {
       if (!file) continue;
@@ -835,6 +891,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           id: person.id,
           name: person.name,
           examples: person.embeddings.length,
+          photos: person.photos?.length ?? 0,
           createdAt: person.createdAt,
         })),
         unknown: this.store.unknown.map((face) => ({
@@ -853,6 +910,20 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // thing to keep than the vector derived from it.
     host.route('GET', '/face', async (req) => {
       const id = req.query.id;
+
+      // A named person's own pictures, by position rather than by file name,
+      // so the dashboard never has to know where anything is kept.
+      if (req.query.personId) {
+        const person = this.store.people.find((p) => p.id === req.query.personId);
+        const photo = person?.photos?.[Number(req.query.n ?? 0)];
+        if (!photo) return { status: 404, body: { error: 'no such picture' } };
+        try {
+          return { contentType: 'image/jpeg', body: await readFile(photo) };
+        } catch {
+          return { status: 404, body: { error: 'the picture is no longer on disk' } };
+        }
+      }
+
       const face = this.store.unknown.find((f) => f.id === id);
       if (!face) return { status: 404, body: { error: 'no such face' } };
       // Two views of the same moment: the face, and the whole person it was
@@ -909,11 +980,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         this.store.people.push(person);
       }
       person.embeddings.push(face!.embedding);
-      // The numbers are what recognition uses from here. Keeping the
-      // photograph as well would mean naming somebody puts a picture of them
-      // on this disk permanently, which is exactly what the embedding exists
-      // to avoid.
-      if (face) await this.discard(face);
+      // The face crop is kept and shown against the person; the wider scene
+      // is not, because one picture per example is enough to check a name by
+      // and the scene holds whatever else was in the garden at the time.
+      if (face) await this.keepPhoto(person, face);
       await this.save();
 
       host.log.info(`face named: ${person.name} (${person.embeddings.length} example(s))`);
@@ -926,7 +996,14 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       const before = this.store.people.length + this.store.unknown.length;
 
       if (body.personId) {
+        const going = this.store.people.filter((p) => p.id === body.personId);
         this.store.people = this.store.people.filter((p) => p.id !== body.personId);
+        // Forgetting has always meant the embeddings go. Now that pictures
+        // are kept too, it has to mean those as well, or "Forget" would
+        // leave the photographs of somebody behind on the disk.
+        for (const person of going) {
+          for (const file of person.photos ?? []) await rm(file, { force: true }).catch(() => undefined);
+        }
       }
       if (body.faceId) {
         const going = this.store.unknown.filter((f) => f.id === body.faceId);

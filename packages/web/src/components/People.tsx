@@ -335,6 +335,28 @@ export function People(): JSX.Element {
           <div className="events">
             {state.people.map((person) => (
               <div key={person.id} className="event" style={{ alignItems: 'center' }}>
+                {/*
+                  The faces beside the name, because a list of names alone
+                  cannot be checked. Two pictures of a neighbour filed under
+                  your own name look exactly like a working setup until
+                  somebody is greeted by the wrong one.
+                */}
+                {person.photos > 0 && (
+                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                    {Array.from({ length: person.photos }, (_, n) => (
+                      <img
+                        key={n}
+                        src={apiUrl(
+                          `/api/plugins/recognise-faces/face?personId=${person.id}&n=${n}`,
+                        )}
+                        alt={`${person.name}, example ${n + 1}`}
+                        width={48}
+                        height={48}
+                        style={{ borderRadius: 6, objectFit: 'cover', background: '#0002' }}
+                      />
+                    ))}
+                  </div>
+                )}
                 <div style={{ flex: 1 }}>
                   <div className="event-title">{person.name}</div>
                   <div className="event-sub">
@@ -356,8 +378,10 @@ export function People(): JSX.Element {
 
         <div className="toolbar">
           <span className="hint">
-            Forgetting someone deletes every example of them from this machine. Events already
-            recorded keep the name they were given at the time.
+            The pictures are the faces each person was named from, kept so you can check the
+            name is on the right person. Forgetting someone deletes those pictures and every
+            example of them from this machine. Events already recorded keep the name they were
+            given at the time.
           </span>
         </div>
       </section>
