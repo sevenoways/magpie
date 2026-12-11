@@ -1,5 +1,5 @@
 name: Magpie NVR
-version: "1.20.1"
+version: "1.21.0"
 slug: magpie
 description: >-
   Local-first NVR: motion-gated object detection, continuous recording,
