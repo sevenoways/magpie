@@ -279,6 +279,12 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       host.on('recording.segment', (segment) => this.onSegment(segment)),
     );
 
+    if (this.settings.warmFrames === false) {
+      // Said out loud, because the whole point of turning this off is to
+      // measure what changes, and a silent switch is one you cannot trust
+      // you actually flipped.
+      host.log.info('not holding camera frames, so faces will be cut from a frame fetched seconds late');
+    }
     if (this.settings.warmFrames !== false) {
       this.warm = new WarmFrames({
         ffmpegPath: host.config.ffmpegPath,

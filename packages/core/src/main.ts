@@ -112,6 +112,19 @@ async function main(): Promise<void> {
     }
   }
 
+  // Whether to hold a connection open to each camera's main stream. A switch
+  // because it is the one thing here that costs the *camera* something rather
+  // than this machine: two more RTSP connections to an NVR that is already
+  // serving its own clients. Turning it off is how you find out whether those
+  // connections are what is disturbing the detect streams.
+  const warmFrames = process.env.MAGPIE_WARM_FRAMES;
+  if (warmFrames === 'true' || warmFrames === 'false') {
+    config.plugins['recognise-faces'] = {
+      ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>),
+      warmFrames: warmFrames === 'true',
+    };
+  }
+
   // Continuous recording, as a switch rather than something only a config
   // file can say. Magpie assumed it was the recorder of record; plenty of
   // people already own one. Pointed at a camera behind a Reolink or similar,

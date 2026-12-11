@@ -87,6 +87,12 @@ options:
   # same camera score 0.87-0.93. Lower it if people are being missed, raise
   # it if cars and foliage reach the naming queue.
   face_min_score: 0.8
+  # Hold a keyframe-only connection to each camera's main stream, so a face
+  # is cut from the moment of the event rather than from a frame fetched
+  # seconds later. Costs one extra RTSP connection per camera. Turn it off
+  # to find out whether those connections are loading the NVR enough to
+  # disturb its other streams; faces will go back to being seconds late.
+  warm_frames: true
   # Megabytes of heap V8 may use. 0 means work it out from how much memory the
   # machine has, which is the right answer unless Magpie is aborting with
   # "Reached heap limit" — then raise it to buy time, and say so, because that
@@ -107,5 +113,6 @@ schema:
   face_recognition: bool
   max_unknown: int(1,2000)
   face_min_score: float(0.1,0.99)
+  warm_frames: bool
   heap_mb: int(0,4096)
   debug_face_crops: bool
