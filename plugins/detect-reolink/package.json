@@ -1,0 +1,15 @@
+{
+  "name": "@magpie/plugin-detect-reolink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Takes detections from the camera's own AI, by way of Home Assistant",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "magpie": {
+    "plugin": "./dist/index.js"
+  },
+  "dependencies": {
+    "@magpie/sdk": "0.1.0"
+  }
+}

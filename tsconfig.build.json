@@ -30,6 +30,9 @@
     },
     {
       "path": "./plugins/recognise-faces"
+    },
+    {
+      "path": "./plugins/detect-reolink"
     }
   ]
 }

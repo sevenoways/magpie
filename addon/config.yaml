@@ -24,6 +24,10 @@ boot: manual
 # Assistant's authentication and needs no port of its own.
 ingress: true
 ingress_port: 8099
+# So that Magpie can listen to the cameras' own person, vehicle and animal
+# detection, which Home Assistant already receives from Reolink. The
+# Supervisor supplies the token; there is nothing for anybody to paste in.
+homeassistant_api: true
 panel_icon: mdi:cctv
 panel_title: Magpie
 # Optional, and closed by default. Magpie has no authentication of its own, so
@@ -93,6 +97,15 @@ options:
   # to find out whether those connections are loading the NVR enough to
   # disturb its other streams; faces will go back to being seconds late.
   warm_frames: true
+  # Take detections from the camera itself instead of waiting for Magpie's
+  # own detector to see them on the sub stream. The camera decides what it is
+  # looking at; Magpie still works out where in the frame, so a face can be
+  # cut from it.
+  camera_detections: false
+  # Which Home Assistant sensor belongs to which camera, as
+  # cameraId=entity_id pairs separated by commas. For example:
+  # rln8-410-ch1=binary_sensor.front_door_front_door_person
+  camera_sensors: ""
   # Megabytes of heap V8 may use. 0 means work it out from how much memory the
   # machine has, which is the right answer unless Magpie is aborting with
   # "Reached heap limit" — then raise it to buy time, and say so, because that
@@ -114,5 +127,7 @@ schema:
   max_unknown: int(1,2000)
   face_min_score: float(0.1,0.99)
   warm_frames: bool
+  camera_detections: bool
+  camera_sensors: str?
   heap_mb: int(0,4096)
   debug_face_crops: bool

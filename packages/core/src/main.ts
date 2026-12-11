@@ -125,6 +125,22 @@ async function main(): Promise<void> {
     };
   }
 
+  // Detections from the cameras' own AI, by way of Home Assistant. Here for
+  // the same reason as the rest: the add-on's options page is the only place
+  // on a supervised install anybody can actually reach.
+  const cameraDetections = process.env.MAGPIE_CAMERA_DETECTIONS;
+  const cameraSensors = process.env.MAGPIE_CAMERA_SENSORS;
+  if (cameraDetections === 'true' || cameraDetections === 'false' || cameraSensors) {
+    const current = (config.plugins['detect-reolink'] ?? {}) as Record<string, unknown>;
+    config.plugins['detect-reolink'] = {
+      ...current,
+      ...(cameraDetections === 'true' || cameraDetections === 'false'
+        ? { enabled: cameraDetections === 'true' }
+        : {}),
+      ...(cameraSensors ? { sensors: cameraSensors } : {}),
+    };
+  }
+
   // Continuous recording, as a switch rather than something only a config
   // file can say. Magpie assumed it was the recorder of record; plenty of
   // people already own one. Pointed at a camera behind a Reolink or similar,
