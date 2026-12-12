@@ -161,8 +161,10 @@ A `url` set there always wins over the one the Supervisor offers.
 | `event.<camera>_face` | fires on every face, named or not |
 | `sensor.<camera>_status` | online or not (diagnostic) |
 
-`sensor.<camera>_last_person` holds the name, or `Unknown` when the face
-matched nobody. Its attributes carry `confidence` (0-100), `known`,
+`sensor.<camera>_last_person` holds the name, or `Stranger` when the face
+matched nobody. (`Stranger` rather than `Unknown`, because Home Assistant
+already uses `unknown` for an entity it has no value for, and an automation
+could not otherwise tell "nobody I know" from "nothing has happened yet".) Its attributes carry `confidence` (0-100), `known`,
 `event_id` and `at`. It is retained, so it still reads correctly after Home
 Assistant restarts.
 

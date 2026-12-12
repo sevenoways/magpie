@@ -7,6 +7,17 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.2.2
+
+### Fixed
+
+- A face that matched nobody now reads `Stranger`, not `Unknown`. Home
+  Assistant already uses `unknown` for an entity it has no value for, and on
+  the device page the two were indistinguishable: a sensor that had never
+  heard from Magpie looked exactly like one reporting somebody it could not
+  place. An automation comparing the state could not tell them apart either,
+  which is the sort of thing that is only noticed at two in the morning.
+
 ## 2.2.1
 
 - Say the middle dot, do not spell it

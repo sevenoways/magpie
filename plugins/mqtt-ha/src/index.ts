@@ -323,7 +323,12 @@ class MqttHaPlugin implements MagpiePlugin {
    *  them identically invites the reader to trust both equally. */
   private onFace(sighting: FaceSighting): void {
     const known = Boolean(sighting.name);
-    const name = sighting.name ?? 'Unknown';
+    // "Stranger", not "Unknown". Home Assistant already uses `unknown` for an
+    // entity it has no value for, and on the device page the two render
+    // identically — so a sensor that had never heard from Magpie looked
+    // exactly like one reporting somebody it could not place. An automation
+    // comparing the state could not tell them apart either.
+    const name = sighting.name ?? 'Stranger';
     const confidence =
       sighting.similarity === undefined ? null : Math.round(sighting.similarity * 100);
 
