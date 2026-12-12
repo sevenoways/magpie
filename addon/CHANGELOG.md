@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.24.0
+
+- Build the camera-detection plugin into the add-on image
+
 ## 1.23.0
 
 - Take detections from the camera, not from the sub stream
