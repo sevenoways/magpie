@@ -1,5 +1,5 @@
 name: Magpie NVR
-version: "2.1.0"
+version: "2.1.1"
 slug: magpie
 description: >-
   Face recognition and notifications for cameras your NVR already records:
