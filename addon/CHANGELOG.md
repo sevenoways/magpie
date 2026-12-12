@@ -7,6 +7,19 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.2.1
+
+### Fixed
+
+- The People list showed a literal `\u00b7` where a separator should have
+  been. JSX text is taken literally, so an escape written into it is five
+  characters on screen rather than the character it names.
+- The note under a person's pictures explained the wrong thing. It said
+  Magpie keeps only the four most recent pictures, which did not account for
+  one picture sitting under two examples — the real reason being that
+  examples also grow on their own, each time somebody is recognised in
+  conditions they have not been seen in before. It now says that.
+
 ## 2.2.0
 
 - Say who, not just whether

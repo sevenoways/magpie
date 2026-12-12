@@ -343,7 +343,7 @@ export function People(): JSX.Element {
                       <span className="person-line">
                         <span className="person-name">{person.name}</span>
                         <span className="person-meta">
-                          {person.examples} example{person.examples === 1 ? '' : 's'} \u00b7 known
+                          {person.examples} example{person.examples === 1 ? '' : 's'} · known
                           since {relativeTime(person.createdAt)}
                         </span>
                         <span className="person-caret">{open ? '\u25be' : '\u25b8'}</span>
@@ -387,8 +387,11 @@ export function People(): JSX.Element {
                           ))}
                           {person.photos < person.examples && (
                             <span className="hint">
-                              {person.photos} of {person.examples}. Magpie keeps the four most
-                              recent pictures; it matches on all {person.examples}.
+                              {person.photos} picture{person.photos === 1 ? '' : 's'},{' '}
+                              {person.examples} examples. A picture is kept when you name a
+                              face — the four most recent — but the examples also grow on
+                              their own, each time Magpie recognises someone in conditions it
+                              has not seen them in before. It matches on all of them.
                             </span>
                           )}
                         </>
