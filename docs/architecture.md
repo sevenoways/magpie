@@ -20,9 +20,9 @@ brands, detector vendors and smart-home ecosystems becomes unmaintainable. So
 the core knows none of it: it hosts plugins and routes events, and a plugin
 declares what its devices can do.
 
-In practice this meant the HomeKit bridge was written without touching the
-camera pipeline at all, and the detector can be swapped without the core
-knowing.
+In practice this meant the Home Assistant bridges were written without
+touching the camera pipeline at all, the detector can be swapped without the
+core knowing, and 2.0 could delete the recorder without the rest noticing.
 
 ## Flow
 
@@ -45,13 +45,22 @@ RTSP substream
       │                  ObjectTracker       per-frame boxes → discrete events
       │                        │
       │                        ▼
-      │                  event.new / update / end ──► bus ──► MQTT, HomeKit, UI
+      │                  event.new / update / end ──► bus ──► MQTT, UI
       │                                                │
-RTSP main stream                                        ▼
-      │                                          snapshot + clip
-      ▼
-  ffmpeg -c copy ──► 10s mp4 segments ──► retention sweep
+      │                                                ▼
+      │                                            snapshot
+      │
+camera AI ──► Home Assistant ──► detect-reolink ──► event.new ──┐
+                                                                │
+RTSP main stream                                                ▼
+      │                                                 held keyframes
+      ▼                                                         │
+  ffmpeg -skip_frame nokey ──► 6 frames, 30s ──────────► locate ──► face ──► person
 ```
+
+Two sources of events, and only one of them is Magpie's own. Since 2.0 the
+camera's AI is the default and the branch above it is off unless
+`own_detection` is turned on.
 
 ## Decisions
 
@@ -67,20 +76,28 @@ event you miss.
 anyway, so decoding 1080p for detection costs nine times the bandwidth and
 memory for no accuracy gain.
 
-### Recording never shares a process with detection
+### Magpie is not the recorder
 
-Recording is a separate ffmpeg doing `-c copy`. Two reasons. Stream copy means
-no re-encode, so it costs almost nothing and the picture is exactly what the
-camera sent. And isolation means nothing in the detection path — a crashed
-model, a hung inference, a GPU driver fault — can ever cost you footage.
+Removed in 2.0, after the recorder it replaced turned out to be better at the
+job. Two channels of 5120×1920 wrote about 4 GB an hour, filled a 500 GB share,
+and then broke detection, snapshots and face recognition with ENOSPC on every
+write — a second copy of footage the Reolink was already keeping safely.
 
-### Short segments, not one long file
+What is left is the part no NVR does: deciding who the person is. The design
+consequence is that a face must come from a frame held in memory at the moment
+of the event, not read back off disk, which is what the warm keyframe reader
+below exists for.
 
-Ten-second mp4 files with timestamped names. A crash costs ten seconds rather
-than the day's recording, each segment plays standalone in a browser, and
-retention becomes a file-deletion problem rather than a video-editing one. The
-timestamp lives in the filename so segment discovery needs no index that could
-drift out of sync with the disk.
+### Keyframes are held, not fetched
+
+A main-stream ffmpeg runs with `-skip_frame nokey`, keeping the last six
+keyframes for thirty seconds. When an event arrives the frame is already there.
+
+Fetching one on demand costs a full RTSP handshake — a second or more — and by
+then the person has walked on; measured, the live grab consistently arrived
+after the face had left the frame. Holding frames also means the search can
+look at several and take the one the person is actually in, rather than
+trusting whichever is nearest the clock.
 
 ### Motion updates its background only while quiet
 
@@ -204,11 +221,10 @@ of brokenness:
 
 | Missing | Result |
 | --- | --- |
-| ONNX model | Motion, recording and live view work; no object labels. Logged once with the fix. |
+| ONNX model | Live view and camera detections work; nothing can be located in a frame, so no faces. Logged once with the fix. |
 | `onnxruntime-node` | Same, with install instructions. |
 | GPU provider | Falls back through the provider list to CPU. |
 | MQTT broker | Everything else runs; the bridge says how to configure it. |
-| `hap-nodejs` | HomeKit skipped, rest unaffected. |
 | A camera offline | That camera retries with exponential backoff to 30s; others unaffected. |
 | ffmpeg absent | Refuses to start, with the path it tried. |
 | Port in use | Clear message naming the port, not a stack trace. |
@@ -218,18 +234,20 @@ of brokenness:
 Three problems were found by actually breaking things rather than by
 inspection, and all three are now covered by tests:
 
+Some of these are about subsystems 2.0 removed — recording, clips, segments,
+the HomeKit bridge. They are kept because the lesson usually outlived the code.
+
 1. **Port conflict crashed the process** with an unhandled `'error'` event.
    `ws` re-emits the HTTP server's error on the `WebSocketServer` instance,
    where nothing was listening, so handling it on the HTTP server was not
    enough.
 2. **Clip extraction silently failed with a relative `dataDir`.** ffmpeg's
    concat demuxer resolves relative paths against the list file's own directory
-   rather than the working directory. Segment paths are now absolute.
-3. **The HomeKit pairing code leaked through `/api/config`.** The redaction
-   pattern matched `pass`, `secret`, `token` and `key`, but not `pincode` — and
-   a pairing code is a credential, since holding it is enough to pair with the
-   bridge and watch every camera. Redaction now also walks nested objects and
-   arrays, which a camera's `streams` list would otherwise have bypassed.
+   rather than the working directory. Segment paths were made absolute.
+3. **A pairing code leaked through `/api/config`.** The redaction pattern
+   matched `pass`, `secret`, `token` and `key`, but not `pincode`. Redaction
+   now also walks nested objects and arrays, which a camera's `streams` list
+   would otherwise have bypassed.
 
 The third is the one worth dwelling on: it was not a logic error but a
 misjudgement about what counts as a secret, and no amount of testing the
@@ -310,10 +328,8 @@ and data location are different facts, so the host states both.
 
 ## What was deliberately not built
 
-- **Audio and two-way talk.** Needs careful codec negotiation and is where a
-  lot of HomeKit complexity lives. Declaring audio unsupported is better than
-  declaring it badly: HomeKit breaks the entire stream on a wrong answer rather
-  than merely muting it.
+- **Audio and two-way talk.** Needs careful codec negotiation, and declaring
+  audio badly is worse than not declaring it at all.
 - **ONVIF discovery.** Vendor presets cover most of the benefit for a fraction
   of the work.
 - **WebRTC.** Real work, and MJPEG is adequate for a dashboard.
@@ -323,18 +339,21 @@ and data location are different facts, so the host states both.
 
 ## Testing
 
-109 unit tests cover the logic where correctness is subtle and testable without
+180 unit tests cover the logic where correctness is subtle and testable without
 hardware: polygon containment, IOU, frame reassembly across arbitrary chunk
 boundaries, motion detection including masks, tracker lifecycle and its
-negative cases, YOLO letterboxing and output decoding, NMS, segment name
-parsing, segment bounds, mp4 box inspection, the config override layer, HomeKit pairing-code validation, and stream construction.
+negative cases, YOLO letterboxing and output decoding, NMS, the geometry that
+turns a detector box back into frame coordinates, which held frame covers a
+moment, the Home Assistant websocket handshake and its keepalive, the config
+override layer, and stream construction. One of them loads every plugin the
+way the loader does, which is the test that caught a release shipping a plugin
+the loader could not call.
 
 The full pipeline was additionally run end to end against a synthetic camera,
-confirming paced ingest at the configured frame rate, motion detection,
-continuous segment recording, event creation with correct coalescing (142
-inferences produced one event, not 142), snapshot writing, clip extraction with
-the pre/post window applied, MJPEG streaming, and the WebSocket feed.
+confirming paced ingest at the configured frame rate, motion detection, event
+creation with correct coalescing (142 inferences produced one event, not 142),
+snapshot writing, MJPEG streaming, and the WebSocket feed.
 
 What tests cannot cover here is anything needing real hardware: a physical
-camera of each vendor, an MQTT broker, and an Apple device to pair with. Those
-are called out as unverified in the README rather than implied to work.
+camera of each vendor and an MQTT broker. Those are called out as unverified
+in the README rather than implied to work.

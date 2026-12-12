@@ -50,7 +50,6 @@ const PUSHED_EVENTS: MagpieEventName[] = [
   'event.new',
   'event.update',
   'event.end',
-  'recording.segment',
   'log',
 ];
 
@@ -89,11 +88,10 @@ export class ApiServer {
    * The dashboard is a couple of hundred kilobytes of files that cannot change
    * while the process runs, and reading them from disk on demand made the UI
    * hostage to every other filesystem call Magpie makes. Node runs those on
-   * libuv's four-thread pool, and a recorder walking tens of thousands of
-   * segments on a NAS keeps that pool full: the API stayed instant, because it
-   * touches no files, while the page's JavaScript queued behind the share and
-   * never arrived at all. Read once at startup, the UI cannot be starved by
-   * anything.
+   * libuv's four-thread pool, and anything walking a NAS keeps that pool
+   * full: the API stayed instant, because it touches no files, while the
+   * page's JavaScript queued behind the share and never arrived at all. Read
+   * once at startup, the UI cannot be starved by anything.
    */
   private web = new Map<string, Buffer>();
 
@@ -225,14 +223,8 @@ export class ApiServer {
     if ((match = /^\/api\/cameras\/([^/]+)\/zones$/.exec(route)) && req.method === 'POST') {
       return this.saveZones(match[1]!, req, res);
     }
-    if ((match = /^\/api\/cameras\/([^/]+)\/segments$/.exec(route))) {
-      return this.getSegments(match[1]!, url, res);
-    }
-    if ((match = /^\/api\/events\/([^/]+)\/clip\.mp4$/.exec(route))) {
-      return this.getEventMedia(match[1]!, 'clip', req, res);
-    }
     if ((match = /^\/api\/events\/([^/]+)\/snapshot\.jpg$/.exec(route))) {
-      return this.getEventMedia(match[1]!, 'snapshot', req, res);
+      return this.getEventSnapshot(match[1]!, req, res);
     }
     if ((match = /^\/api\/events\/([^/]+)$/.exec(route)) && req.method === 'DELETE') {
       return this.deleteEvent(match[1]!, res);
@@ -296,18 +288,12 @@ export class ApiServer {
       zone: q.get('zone') ?? undefined,
       since: num('since'),
       until: num('until'),
-      hasClip: q.get('hasClip') === 'true',
       limit: num('limit') ?? 100,
       offset: num('offset') ?? 0,
     });
     sendJson(res, 200, events);
   }
 
-  private getSegments(cameraId: string, url: URL, res: http.ServerResponse): void {
-    const from = Number(url.searchParams.get('from') ?? Date.now() - 3_600_000);
-    const to = Number(url.searchParams.get('to') ?? Date.now());
-    sendJson(res, 200, this.opts.store.querySegments(cameraId, from, to));
-  }
 
   private async getSnapshot(cameraId: string, res: http.ServerResponse): Promise<void> {
     const worker = this.opts.cameras.getWorker(cameraId);
@@ -404,19 +390,18 @@ export class ApiServer {
     res.end();
   }
 
-  private async getEventMedia(
+  private async getEventSnapshot(
     eventId: string,
-    kind: 'clip' | 'snapshot',
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
     const event = this.opts.store.getEvent(eventId);
-    const file = kind === 'clip' ? event?.clipPath : event?.snapshotPath;
+    const file = event?.snapshotPath;
     if (!event || !file) {
-      sendJson(res, 404, { error: `no ${kind} for this event` });
+      sendJson(res, 404, { error: 'no snapshot for this event' });
       return;
     }
-    await serveFile(file, kind === 'clip' ? 'video/mp4' : 'image/jpeg', req, res, this.opts.log);
+    await serveFile(file, 'image/jpeg', req, res, this.opts.log);
   }
 
   /** Persist zones drawn in the UI back to config.yaml.
@@ -492,17 +477,16 @@ export class ApiServer {
    */
   /** Take a camera out of the configuration. Its footage stays where it is. */
   /**
-   * Remove one event and the footage kept for it alone.
+   * Remove one event and the still kept for it alone.
    *
    * For the entries that should never have been there: the detector that was
    * briefly enabled and invented people, a test run, a camera pointed at a
    * television. Retention eventually takes them, but "eventually" is a month
    * of a list with somebody's imagination in it.
    *
-   * The clip and the snapshot go too. They exist because this event existed,
-   * and keeping a clip of nothing after deleting its reason is just a file
-   * nobody will ever find. The continuous recording is untouched: that is the
-   * footage, and the event was only ever a bookmark into it.
+   * The still goes too. It exists because this event existed, and keeping a
+   * picture of nothing after deleting its reason is just a file nobody will
+   * ever find. The NVR's own recording is untouched.
    */
   private async deleteEvent(eventId: string, res: http.ServerResponse): Promise<void> {
     const event = this.opts.store.deleteEvent(eventId);
@@ -512,7 +496,7 @@ export class ApiServer {
     }
 
     const removed: string[] = [];
-    for (const file of [event.clipPath, event.snapshotPath]) {
+    for (const file of [event.snapshotPath]) {
       if (!file) continue;
       // The paths came out of our own database, so this should always pass.
       // It is here for the day it does not.

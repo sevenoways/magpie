@@ -153,7 +153,6 @@ export class DetectReolinkPlugin implements MagpiePlugin {
       label: link.label,
       topScore: 1,
       zones: [],
-      hasClip: false,
       hasSnapshot: false,
     };
 

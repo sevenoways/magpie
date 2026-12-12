@@ -43,7 +43,6 @@ export interface DetectionEvent {
   endedAt?: number;
   zones: string[];
   box?: BoundingBox;
-  hasClip: boolean;
   hasSnapshot: boolean;
 }
 
@@ -68,8 +67,6 @@ export interface WaitingFace {
 }
 
 export interface PeopleState {
-  /** Present while a scan of stored snapshots is running. */
-  scanning?: { done: number; total: number; found: number };
   /** False until the plugin is switched on in config. */
   enabled: boolean;
   /** True once both models are loaded. */
@@ -156,7 +153,7 @@ export interface StatusResponse {
   cameras: CameraSummary[];
   plugins: string[];
   devices: Array<{ id: string; name: string; interfaces: string[]; pluginId?: string }>;
-  store: { events: number; segments: number; oldestEvent?: number };
+  store: { events: number; oldestEvent?: number };
 }
 
 /**
@@ -227,7 +224,7 @@ export const api = {
     }
   },
 
-  /** Remove an event, and the clip and snapshot kept for it. */
+  /** Remove an event, and the still kept for it. */
   deleteEvent: async (eventId: string): Promise<void> => {
     const response = await fetch(apiUrl(`/api/events/${eventId}`), { method: 'DELETE' });
     if (!response.ok) {
@@ -238,17 +235,6 @@ export const api = {
 
   people: () => getJson<PeopleState>('/api/plugins/recognise-faces/people'),
 
-  scanStoredFaces: async (limit = 200): Promise<void> => {
-    const response = await fetch(apiUrl('/api/plugins/recognise-faces/scan'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ limit }),
-    });
-    if (!response.ok) {
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(data.error ?? `could not start a scan: ${response.status}`);
-    }
-  },
 
   nameFace: async (body: { faceId: string; name?: string; personId?: string }): Promise<void> => {
     const response = await fetch(apiUrl('/api/plugins/recognise-faces/name'), {
@@ -339,7 +325,6 @@ export const api = {
   snapshotUrl: (cameraId: string) => apiUrl(`/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`),
   streamUrl: (cameraId: string, fps = 4) => apiUrl(`/api/cameras/${cameraId}/stream.mjpeg?fps=${fps}`),
   eventSnapshotUrl: (eventId: string) => apiUrl(`/api/events/${eventId}/snapshot.jpg`),
-  eventClipUrl: (eventId: string) => apiUrl(`/api/events/${eventId}/clip.mp4`),
 };
 
 /** Poll an async value on an interval, with the in-flight request cancelled on
@@ -471,7 +456,7 @@ export function useLiveFeed(): LiveState {
               if (index === -1) return [event, ...prev].slice(0, MAX_LIVE_EVENTS);
               const next = [...prev];
               // Merge rather than replace: an 'end' payload may not carry the
-              // clip flag yet, and we do not want to lose what we already knew.
+              // snapshot flag yet, and we do not want to lose what we already knew.
               next[index] = { ...next[index], ...event };
               return next;
             });

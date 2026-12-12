@@ -167,8 +167,6 @@ export function App(): JSX.Element {
                 <dd>{status ? formatUptime(status.uptimeSeconds) : '—'}</dd>
                 <dt>Events stored</dt>
                 <dd>{status?.store.events ?? '—'}</dd>
-                <dt>Segments stored</dt>
-                <dd>{status?.store.segments ?? '—'}</dd>
                 <dt>Plugins</dt>
                 <dd>{status?.plugins.join(', ') || 'none loaded'}</dd>
               </dl>

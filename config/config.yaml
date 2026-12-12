@@ -22,7 +22,7 @@ motion:
   masks: []
 
 detect:
-  enabled: true
+  enabled: false
   # Only run inference while something is moving. The single most important
   # performance setting in the system.
   motionGated: true
@@ -95,15 +95,6 @@ cameras:
 plugins:
   camera-rtsp: {}
 
-  detect-demo:
-    # Synthetic detector: reports fabricated detections on a timer so you can
-    # verify events, clips, MQTT and HomeKit before a real model or camera is
-    # in place. Never leave this on in a real installation.
-    enabled: false
-    label: person
-    score: 0.91
-    probability: 0.5
-    move: true
 
   detect-onnx:
     # Path to a YOLOv8 ONNX export, relative to the repo root.
@@ -125,19 +116,3 @@ plugins:
     discoveryPrefix: homeassistant
     publishSnapshots: false
 
-  homekit:
-    # Disabled by default: publishing a HomeKit bridge announces itself on your
-    # local network, which should be a deliberate choice rather than a default.
-    enabled: false
-    bridgeName: Magpie
-    # Required, and deliberately not supplied: a pairing code shipped in the
-    # repository would be the same one in every copy, and anyone holding it can
-    # pair with the bridge and watch every camera. Pick eight digits of your
-    # own. HomeKit refuses runs like 111-11-111 and 123-45-678.
-    pincode: XXX-XX-XXX
-    port: 51826
-    streaming: true
-    # Re-encoding for HomeKit is expensive; nvenc offloads it to the GPU.
-    hardwareEncoder: nvenc
-    # Skip the re-encode entirely if your camera's h264 already suits HomeKit.
-    allowCopy: false

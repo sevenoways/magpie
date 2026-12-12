@@ -30,7 +30,7 @@ for (const name of await readdir(pluginsDir)) {
 }
 
 test('there are plugins to check', () => {
-  assert.ok(plugins.length >= 8, `found ${plugins.length}`);
+  assert.ok(plugins.length >= 6, `found ${plugins.length}`);
 });
 
 for (const { name, entry } of plugins) {

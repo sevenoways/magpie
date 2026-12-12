@@ -116,7 +116,7 @@ async function readYamlMapping(file: string): Promise<Record<string, unknown> | 
  * changed.
  *
  * Mappings merge key by key, so the local file can set
- * `plugins.homekit.pincode` without restating the rest of the HomeKit block.
+ * `plugins.mqtt-ha.password` without restating the rest of the MQTT block.
  * Arrays replace wholesale rather than concatenating, because `labels` and
  * `zones` are complete statements of intent — appending to them would make it
  * impossible to remove an entry from the local file.
@@ -421,7 +421,7 @@ function mergeConfig(
     ...stripUndefined(override),
     motion: { ...base.motion, ...stripUndefined(override.motion ?? {}) },
     detect: { ...base.detect, ...stripUndefined(override.detect ?? {}) },
-    record: { ...base.record, ...stripUndefined(override.record ?? {}) },
+    events: { ...base.events, ...stripUndefined(override.events ?? {}) },
     plugins: { ...base.plugins, ...(override.plugins ?? {}) },
     cameras: [],
   };
@@ -452,12 +452,9 @@ function mergeConfig(
     warnings.push(`detect.maxFps must be positive, got ${merged.detect.maxFps}; using 5`);
     merged.detect.maxFps = 5;
   }
-  if (merged.record.retainEventDays < merged.record.retainDays) {
-    warnings.push(
-      'record.retainEventDays is lower than record.retainDays, so event footage would be ' +
-        'deleted before ordinary footage; raising it to match',
-    );
-    merged.record.retainEventDays = merged.record.retainDays;
+  if (merged.events.retainDays <= 0) {
+    warnings.push(`events.retainDays must be positive, got ${merged.events.retainDays}; using 30`);
+    merged.events.retainDays = 30;
   }
 
   return merged;
@@ -499,6 +496,5 @@ export function resolveCameraConfig(config: MagpieConfig, camera: CameraConfig) 
   return {
     motion: { ...config.motion, ...stripUndefined(camera.motion ?? {}) },
     detect: { ...config.detect, ...stripUndefined(camera.detect ?? {}) },
-    record: { ...config.record, ...stripUndefined(camera.record ?? {}) },
   };
 }

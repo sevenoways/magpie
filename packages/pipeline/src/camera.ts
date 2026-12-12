@@ -7,7 +7,6 @@ import type {
   MotionConfig,
   ObjectDetectionResult,
   ObjectDetector,
-  RecordConfig,
   StreamSpec,
   Zone,
 } from '@magpie/sdk';
@@ -15,7 +14,6 @@ import { FrameAssembler } from './frames.js';
 import { MotionDetector, regionsIntersectZones } from './motion.js';
 import { ObjectTracker } from './tracker.js';
 import { LatestOnly } from './latest.js';
-import { Recorder, type Segment } from './recorder.js';
 import { SupervisedFfmpeg, detectStreamArgs, encodeJpeg } from './ffmpeg.js';
 
 /** Resolution the detect pipeline decodes at.
@@ -37,7 +35,6 @@ export interface CameraWorkerOptions {
   streams: StreamSpec[];
   motion: MotionConfig;
   detect: DetectConfig;
-  record: RecordConfig;
   dataDir: string;
   ffmpegPath: string;
   log: Logger;
@@ -70,7 +67,6 @@ export interface CameraStatus {
  */
 export class CameraWorker extends EventEmitter {
   private detectFfmpeg?: SupervisedFfmpeg;
-  private recorder?: Recorder;
   private assembler = new FrameAssembler(DETECT_WIDTH, DETECT_HEIGHT, 3);
   private motionDetector: MotionDetector;
   private tracker: ObjectTracker;
@@ -104,7 +100,7 @@ export class CameraWorker extends EventEmitter {
   private stopped = false;
 
   private status: CameraStatus;
-  /** Open events, so a clip can be cut when each one ends. */
+  /** Events still open, so each one can be closed when its track ends. */
   private openEvents = new Map<string, DetectionEvent>();
 
   constructor(private readonly opts: CameraWorkerOptions) {
@@ -139,8 +135,7 @@ export class CameraWorker extends EventEmitter {
 
   async start(): Promise<void> {
     const { log, config } = this.opts;
-    const detectStream = pickStream(this.opts.streams, 'detect');
-    const recordStream = pickStream(this.opts.streams, 'record');
+    const detectStream = pickStream(this.opts.streams);
 
     if (!detectStream) {
       this.setStatus('error', 'no stream available for detection');
@@ -150,32 +145,6 @@ export class CameraWorker extends EventEmitter {
 
     log.info(`[cam:${config.id}] detect stream: ${redact(detectStream.url)}`);
     this.startDetectPipeline(detectStream);
-
-    // Built whether or not recording is on, because the recorder is also the
-    // only thing that knows how to prune. Turning recording off used to skip
-    // construction entirely, which left every segment already on disk with
-    // nothing to delete it: switching recording off stranded the footage
-    // instead of letting it drain. Recorder.start() is the thing that checks
-    // the flag, and it returns without spawning ffmpeg when it is off.
-    if (recordStream) {
-      log.info(
-        this.opts.record.enabled
-          ? `[cam:${config.id}] record stream: ${redact(recordStream.url)}`
-          : `[cam:${config.id}] not recording; existing footage will still be pruned`,
-      );
-      this.recorder = new Recorder({
-        cameraId: config.id,
-        url: recordStream.url,
-        dataDir: this.opts.dataDir,
-        ffmpegPath: this.opts.ffmpegPath,
-        config: this.opts.record,
-        log,
-        transport: recordStream.transport,
-        timeoutFlag: this.opts.timeoutFlag,
-        onSegment: (segment: Segment) => this.emit('segment', segment),
-      });
-      await this.recorder.start();
-    }
 
     this.idleTimer = setInterval(() => this.tickTracker(), IDLE_TICK_MS);
     this.idleTimer.unref();
@@ -327,14 +296,12 @@ export class CameraWorker extends EventEmitter {
       } else {
         this.openEvents.delete(event.id);
         this.emit('event', { event, kind });
-        void this.finaliseClip(event);
       }
     }
   }
 
   /** Save a still for the event as soon as it opens, so the UI and any
-   *  notification have something to show immediately — long before the clip
-   *  can be cut, which cannot happen until the event ends. */
+   *  notification have something to show immediately. */
   private async captureSnapshot(event: DetectionEvent): Promise<void> {
     const frame = this.latestFrame;
     if (!frame) return;
@@ -348,31 +315,6 @@ export class CameraWorker extends EventEmitter {
       this.emit('snapshot', { eventId: event.id, cameraId: this.id, jpeg });
     } catch (err) {
       this.opts.log.debug(`[cam:${this.id}] snapshot failed: ${(err as Error).message}`);
-    }
-  }
-
-  private async finaliseClip(event: DetectionEvent): Promise<void> {
-    // A recorder now exists even when recording is off, so that retention
-    // still has something that knows how to prune. It has no segments
-    // though, so asking it for a clip produces one "no recorded segment
-    // covers it" warning per event — which on a busy driveway is the whole
-    // log. The flag, not the recorder's presence, is what says whether a
-    // clip is a thing that can exist.
-    if (!this.recorder || !this.opts.record.enabled) return;
-    try {
-      // The recorder does the waiting, because only it can tell when the
-      // segment holding the event's last seconds has actually been closed.
-      // Sleeping for segmentSeconds here was the old approach and it did not
-      // work: the configured length is not the real one.
-      const clip = await this.recorder.extractClipWhenReady({
-        eventId: event.id,
-        from: event.startedAt,
-        to: event.endedAt ?? Date.now(),
-        cancelled: () => this.stopped,
-      });
-      if (clip) this.emit('clip', { eventId: event.id, cameraId: this.id, path: clip });
-    } catch (err) {
-      this.opts.log.warn(`[cam:${this.id}] clip extraction failed: ${(err as Error).message}`);
     }
   }
 
@@ -409,12 +351,7 @@ export class CameraWorker extends EventEmitter {
     return {
       openEvents: this.openEvents.size,
       tracks: this.tracker.size,
-      ...(this.recorder ? this.recorder.debugCounts() : {}),
     };
-  }
-
-  getRecorder(): Recorder | undefined {
-    return this.recorder;
   }
 
   updateConfig(config: CameraConfig, motion: MotionConfig): void {
@@ -435,7 +372,6 @@ export class CameraWorker extends EventEmitter {
       this.emit('event', { event, kind });
     }
     this.detectFfmpeg?.stop();
-    await this.recorder?.stop();
     this.setStatus('offline', 'stopped');
   }
 
@@ -446,16 +382,14 @@ export class CameraWorker extends EventEmitter {
   }
 }
 
-/** Choose a stream for a purpose, falling back sensibly.
+/** Choose the stream to run detection on, falling back sensibly.
  *
  *  A camera that only publishes one stream still has to work, so an explicit
  *  flag wins, then a name heuristic, then simply the first stream. */
-function pickStream(streams: StreamSpec[], purpose: 'detect' | 'record'): StreamSpec | undefined {
-  const flagged = streams.find((s) => (purpose === 'detect' ? s.detect : s.record));
+function pickStream(streams: StreamSpec[]): StreamSpec | undefined {
+  const flagged = streams.find((s) => s.detect);
   if (flagged) return flagged;
-  const byName = streams.find((s) =>
-    purpose === 'detect' ? /sub|low|second/i.test(s.name) : /main|high|primary/i.test(s.name),
-  );
+  const byName = streams.find((s) => /sub|low|second/i.test(s.name));
   if (byName) return byName;
   return streams[0];
 }

@@ -43,7 +43,6 @@ test('served from the root, API paths stay absolute', async () => {
   const { apiUrl, api } = await loadApi('http://nvr.local:8080/');
   assert.equal(apiUrl('/api/status'), 'http://nvr.local:8080/api/status');
   assert.equal(apiUrl('/ws'), 'http://nvr.local:8080/ws');
-  assert.equal(api.eventClipUrl('abc'), 'http://nvr.local:8080/api/events/abc/clip.mp4');
 });
 
 test('under a Home Assistant ingress, the prefix is kept', async () => {

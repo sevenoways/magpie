@@ -35,8 +35,8 @@ elif bashio::services.available "mqtt" >/dev/null 2>&1; then
   bashio::log.info "Found a Home Assistant MQTT service; writing ${LOCAL_FILE}."
   {
     echo "# Written once by the Magpie add-on from the Supervisor's MQTT service."
-    echo "# It is yours now: edit it freely, and put camera passwords and the"
-    echo "# HomeKit pairing code here too rather than in config.yaml."
+    echo "# It is yours now: edit it freely, and put camera passwords here"
+    echo "# too rather than in config.yaml."
     echo "plugins:"
     echo "  mqtt-ha:"
     echo "    url: mqtt://$(bashio::services 'mqtt' 'host'):$(bashio::services 'mqtt' 'port')"
@@ -57,13 +57,12 @@ export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
 # backed up with the app. The database goes there whatever data_dir is set to,
 # so pointing footage at a NAS cannot put SQLite on a network share.
 export MAGPIE_DB_DIR=/data
-export MAGPIE_RECORD="$(bashio::config 'continuous_recording')"
-export MAGPIE_RETAIN_DAYS="$(bashio::config 'retain_days')"
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
 export MAGPIE_MAX_UNKNOWN="$(bashio::config 'max_unknown')"
 export MAGPIE_FACE_MIN_SCORE="$(bashio::config 'face_min_score')"
 export MAGPIE_WARM_FRAMES="$(bashio::config 'warm_frames')"
+export MAGPIE_OWN_DETECTION="$(bashio::config 'own_detection')"
 export MAGPIE_CAMERA_DETECTIONS="$(bashio::config 'camera_detections')"
 export MAGPIE_CAMERA_SENSORS="$(bashio::config 'camera_sensors')"
 export MAGPIE_DEBUG_FACE_CROPS="$(bashio::config 'debug_face_crops')"

@@ -17,12 +17,8 @@ import { resolveCameraConfig } from './config.js';
 
 /** Detectors that make their results up. Named rather than inferred: a
  *  plugin that fabricates data should have to say so. */
-function isSynthetic(deviceId: string): boolean {
-  return deviceId === 'detector-demo';
-}
-
-/** How often to run the retention sweep. Hourly is frequent enough to keep
- *  disk use bounded without re-walking every segment directory constantly. */
+/** How often to run the retention sweep. Hourly is ample for pruning event
+ *  rows and the stills saved beside them. */
 const RETENTION_INTERVAL_MS = 3_600_000;
 
 /**
@@ -98,7 +94,6 @@ export class CameraManager {
       streams,
       motion: resolved.motion,
       detect: resolved.detect,
-      record: resolved.record,
       dataDir: config.dataDir,
       ffmpegPath: config.ffmpegPath,
       log,
@@ -139,30 +134,6 @@ export class CameraManager {
         log.warn(`could not save snapshot for ${eventId}: ${(err as Error).message}`);
       }
     });
-
-    worker.on('clip', ({ eventId, path: clipPath }) => {
-      store.setClipPath(eventId, clipPath);
-      log.info(`clip ready for event ${eventId}`);
-    });
-
-    worker.on('segment', (segment) => {
-      store.recordSegment({
-        path: segment.path,
-        cameraId: camera.id,
-        startedAt: segment.startedAt,
-        // Measured, not configured. The segment muxer cuts on keyframes, so
-        // the configured length this used to record was routinely several
-        // times short of the footage the file actually holds.
-        duration: (segment.endsAt - segment.startedAt) / 1000,
-        size: segment.size,
-      });
-      bus.emit('recording.segment', {
-        cameraId: camera.id,
-        path: segment.path,
-        startedAt: segment.startedAt,
-        duration: (segment.endsAt - segment.startedAt) / 1000,
-      });
-    });
   }
 
   /**
@@ -175,30 +146,15 @@ export class CameraManager {
   private resolveDetector(): ObjectDetector | undefined {
     if (this.detector) return this.detector;
 
-    // Real detectors first.
-    //
-    // This used to take the first device advertising ObjectDetector, and
-    // plugins register in directory order, so detect-demo — which fabricates
-    // every detection — beat detect-onnx on a system that had both. The
-    // dashboard filled with convincing events that never happened. A fallback
-    // must never outrank the thing it is a fallback for.
     const candidates = this.opts.plugins
       .allDevices()
-      .filter((d) => d.interfaces.includes(DeviceInterface.ObjectDetector))
-      .sort((a, b) => Number(isSynthetic(a.id)) - Number(isSynthetic(b.id)));
+      .filter((d) => d.interfaces.includes(DeviceInterface.ObjectDetector));
 
     for (const candidate of candidates) {
       const live = this.opts.plugins.getDevice<ObjectDetector>(candidate.id);
       if (!live) continue;
       this.detector = live;
-      if (isSynthetic(candidate.id)) {
-        this.opts.log.warn(
-          `object detector attached: ${candidate.id}, which invents its detections. ` +
-            'Install a real one — npm run detector:install — or events will be fiction.',
-        );
-      } else {
-        this.opts.log.info(`object detector attached: ${candidate.id}`);
-      }
+      this.opts.log.info(`object detector attached: ${candidate.id}`);
       return live;
     }
 
@@ -228,13 +184,9 @@ export class CameraManager {
     }));
   }
 
-  /**
-   * Delete footage and database rows that have outlived their retention.
-   *
-   * Two clocks, as configured: a short one for all footage and a long one for
-   * footage overlapping an event. Event rows and their clips are pruned on the
-   * longer clock so the timeline never shows an event whose video is gone.
-   */
+  /** Delete event rows, and the stills saved with them, once they are past
+   *  the retention window. Magpie keeps no footage, so this is all there is
+   *  to prune. */
   /** Every worker's counts, flattened and summed, for the memory line. */
   debugCounts(): Record<string, number> {
     const total: Record<string, number> = {};
@@ -248,30 +200,9 @@ export class CameraManager {
 
   async runRetention(): Promise<void> {
     const { config, store, log } = this.opts;
-    const windows = store.eventWindows(
-      config.record.preCapture + config.record.postCapture,
-      config.record.retainEventDays,
-    );
 
-    for (const [cameraId, worker] of this.workers) {
-      const recorder = worker.getRecorder();
-      if (!recorder) continue;
-      try {
-        await recorder.enforceRetention(windows);
-        const remaining = new Set((await recorder.listSegments()).map((s) => s.path));
-        const pruned = store.pruneSegments(remaining, cameraId);
-        if (pruned) log.debug(`pruned ${pruned} stale segment row(s) for ${cameraId}`);
-      } catch (err) {
-        log.warn(`retention failed for ${cameraId}: ${(err as Error).message}`);
-      }
-    }
-
-    const expired = store.pruneEvents(config.record.retainEventDays);
+    const expired = store.pruneEvents(config.events.retainDays);
     for (const event of expired) {
-      // The clip belongs to the camera that recorded it, so ask that camera's
-      // recorder rather than every one of them.
-      await this.workers.get(event.cameraId)?.getRecorder()?.deleteClip(event.id);
-
       // The snapshot by its stored path.
       //
       // This used to try to remove the snapshots directory itself, without

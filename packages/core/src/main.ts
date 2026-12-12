@@ -141,18 +141,19 @@ async function main(): Promise<void> {
     };
   }
 
-  // Continuous recording, as a switch rather than something only a config
-  // file can say. Magpie assumed it was the recorder of record; plenty of
-  // people already own one. Pointed at a camera behind a Reolink or similar,
-  // it wrote a second copy of everything that NVR was already keeping — on
-  // the install this was added for, two channels at about 4 GB an hour, which
-  // filled a 500 GB share and then broke detection, snapshots and face
-  // recognition with ENOSPC on every write. Detection, events, notifications
-  // and face recognition all work without it: faces are cut from a frame the
-  // camera is asked for at the moment of the event, not read back off disk.
-  const recording = process.env.MAGPIE_RECORD;
-  if (recording === 'true' || recording === 'false') {
-    config.record.enabled = recording === 'true';
+
+  // Magpie's own detector, off by default.
+  //
+  // It runs on the camera's sub stream, which is the small picture: 640 wide
+  // from a camera sending 5120. On the install this was written for those sub
+  // streams ran up to 85 seconds behind real time, so the events it produced
+  // described a moment that had already passed — and the face path, asked for
+  // a frame at that moment, got the wrong one. The camera's own AI decides far
+  // better and arrives immediately; detect-reolink listens for it. Turn this on
+  // only for a camera that has no detection of its own.
+  const ownDetection = process.env.MAGPIE_OWN_DETECTION;
+  if (ownDetection === 'true' || ownDetection === 'false') {
+    config.detect.enabled = ownDetection === 'true';
   }
 
   // Debug crops, for the same reason again: it is a switch you want while
@@ -170,22 +171,11 @@ async function main(): Promise<void> {
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.
-  for (const [name, key] of [
-    ['MAGPIE_RETAIN_DAYS', 'retainDays'],
-    ['MAGPIE_RETAIN_EVENT_DAYS', 'retainEventDays'],
-  ] as const) {
-    const raw = process.env[name];
-    if (!raw) continue;
-    const days = Number(raw);
-    if (Number.isFinite(days) && days > 0) config.record[key] = days;
-    else logger.warn(`ignoring ${name}=${raw}: expected a positive number of days`);
-  }
-  if (config.record.retainEventDays < config.record.retainDays) {
-    logger.warn(
-      'retainEventDays is below retainDays, which would delete event footage before ordinary ' +
-        'footage; raising it to match',
-    );
-    config.record.retainEventDays = config.record.retainDays;
+  const retain = process.env.MAGPIE_RETAIN_EVENT_DAYS;
+  if (retain) {
+    const days = Number(retain);
+    if (Number.isFinite(days) && days > 0) config.events.retainDays = days;
+    else logger.warn(`ignoring MAGPIE_RETAIN_EVENT_DAYS=${retain}: expected a positive number of days`);
   }
 
   // Resolve dataDir relative to the repo root, not the process cwd, so the

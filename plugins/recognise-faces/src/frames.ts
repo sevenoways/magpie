@@ -1,150 +1,20 @@
 import { spawn } from 'node:child_process';
-import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { parseSegmentName, redactSecrets } from '@magpie/pipeline';
+import { redactSecrets } from '@magpie/pipeline';
 import type { StreamSpec } from '@magpie/sdk';
 import type { RgbImage } from './recogniser.js';
 
 /**
- * Getting a face-sized picture out of the recording.
+ * Getting a face-sized picture out of a live frame.
  *
- * Magpie's snapshots are the detection frame: 640 pixels wide, scaled down
- * from a camera that records at 5120. That is an eight-fold reduction, so a
- * person ten metres away is about 25 pixels tall in a snapshot and their face
- * is four or five pixels across. No face detector can work with that, and a
- * scan of 129 real snapshots found exactly nothing — correctly.
+ * Magpie's own detection runs on the camera's sub stream: 640 pixels wide,
+ * scaled down from a camera that sends 5120. That is an eight-fold reduction,
+ * so a person ten metres away is about 25 pixels tall and their face is four
+ * or five pixels across. No face detector can work with that.
  *
- * The full-resolution frame is already on disk, in the segment that was
- * recording when the event happened. This finds it, seeks to the moment, and
- * cuts out the person, which turns four pixels of face into something like a
- * hundred.
+ * So a face is cut from the main stream instead, at the moment of the event,
+ * which turns four pixels of face into something like a hundred.
  */
-
-export interface SegmentHit {
-  path: string;
-  /** Seconds into the file. */
-  offset: number;
-}
-
-/**
- * Pick the segment covering a moment, from filenames alone.
- *
- * Segments are named by the time they started, so the one covering an event is
- * the newest that began at or before it. Pure, so the choice can be tested
- * without writing files: picking the wrong segment yields a face from a
- * different minute, which is the kind of mistake that produces confident
- * nonsense rather than an error.
- */
-export function chooseSegment(names: string[], atMs: number): { name: string; offset: number } | undefined {
-  return pick(sortedStarts(names), atMs);
-}
-
-/** Segment names in time order, with the unparseable ones dropped. */
-function sortedStarts(names: string[]): Array<{ name: string; startedAt: number }> {
-  const starts: Array<{ name: string; startedAt: number }> = [];
-  for (const name of names) {
-    if (!name.endsWith('.mp4')) continue;
-    const startedAt = parseSegmentName(name);
-    if (startedAt !== null) starts.push({ name, startedAt });
-  }
-  starts.sort((a, b) => a.startedAt - b.startedAt);
-  return starts;
-}
-
-function pick(
-  starts: Array<{ name: string; startedAt: number }>,
-  atMs: number,
-): { name: string; offset: number } | undefined {
-  const index = starts.findLastIndex((segment) => segment.startedAt <= atMs);
-  if (index === -1) return undefined;
-  const best = starts[index]!;
-  const next = starts[index + 1];
-
-  // A later segment must exist.
-  //
-  // The newest file is the one ffmpeg still has open, and an mp4 being written
-  // has no moov atom, so it cannot be read at all — not slowly, not partially.
-  // A later segment is the proof this one was closed, which is the same test
-  // the recorder itself uses before announcing a segment.
-  if (!next) return undefined;
-
-  const offset = (atMs - best.startedAt) / 1000;
-  // The moment must fall inside this segment's footage, not in a gap after it.
-  // Segments run tens of seconds, so a long interval to the next one means
-  // recording stopped in between; seeking past the end would silently hand
-  // back the file's last frame, which is a different minute and possibly a
-  // different person.
-  const span = (next.startedAt - best.startedAt) / 1000;
-  if (offset > Math.min(span, MAX_SEGMENT_SECONDS)) return undefined;
-  return { name: best.name, offset };
-}
-
-/** Longest a segment is believed to be. The configured length is a request —
- *  ffmpeg can only cut on a keyframe — but a file spanning more than this
- *  means recording was interrupted rather than merely stretched. */
-const MAX_SEGMENT_SECONDS = 15 * 60;
-
-/**
- * The segment directory, read once and asked many times.
- *
- * `findSegment` reads the directory and parses every name on each call, which
- * is honest for one event and ruinous for a scan: this installation holds
- * about 34,000 segments per camera on a NAS, and the scan of 617 stored
- * events was therefore doing 617 directory reads over SMB and building and
- * sorting twenty million throwaway objects — while the same process was
- * recording two streams and running detection on a Raspberry Pi.
- *
- * The listing is a snapshot. That is correct for a scan over past events:
- * footage the recorder adds while it runs is newer than anything being
- * scanned, and footage retention removes is caught by the open failing.
- */
-export class SegmentIndex {
-  private constructor(
-    private readonly dir: string,
-    private readonly starts: Array<{ name: string; startedAt: number }>,
-  ) {}
-
-  static async read(recordingsDir: string, cameraId: string): Promise<SegmentIndex> {
-    const dir = path.join(recordingsDir, cameraId);
-    let names: string[] = [];
-    try {
-      names = await readdir(dir);
-    } catch {
-      // No directory is not an error here: the camera may never have
-      // recorded. An index over nothing answers "no footage" to everything.
-    }
-    return new SegmentIndex(dir, sortedStarts(names));
-  }
-
-  get size(): number {
-    return this.starts.length;
-  }
-
-  find(atMs: number): SegmentHit | undefined {
-    const chosen = pick(this.starts, atMs);
-    if (!chosen) return undefined;
-    return { path: path.join(this.dir, chosen.name), offset: chosen.offset };
-  }
-}
-
-/** Find the recorded segment covering a moment, if it is still on disk. */
-export async function findSegment(
-  recordingsDir: string,
-  cameraId: string,
-  atMs: number,
-): Promise<SegmentHit | undefined> {
-  const dir = path.join(recordingsDir, cameraId);
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return undefined;
-  }
-
-  const chosen = chooseSegment(names, atMs);
-  if (!chosen) return undefined;
-  return { path: path.join(dir, chosen.name), offset: chosen.offset };
-}
 
 export interface Box {
   /** Normalised 0..1, as events carry them. */
@@ -311,43 +181,6 @@ function runCrop(opts: {
         source: sourceSize(Buffer.concat(errors).toString('utf8')),
       });
     });
-  });
-}
-
-/**
- * Cut one person out of one frame, at the recording's own resolution.
- *
- * The crop is expressed in fractions of the input, so ffmpeg does the
- * arithmetic against whatever the camera actually records and nothing here
- * needs to know the frame size. The result is scaled to a known width so its
- * height follows from the byte count.
- */
-export function cropPerson(opts: {
-  ffmpegPath: string;
-  segment: string;
-  offset: number;
-  box: Box;
-  width: number;
-  timeoutMs?: number;
-  margin?: number;
-}): Promise<Crop> {
-  return runCrop({
-    ffmpegPath: opts.ffmpegPath,
-    width: opts.width,
-    timeoutMs: opts.timeoutMs ?? 20_000,
-    what: 'reading the segment',
-    args: [
-      '-hide_banner', '-loglevel', 'info', '-nostdin',
-      // Before -i, so ffmpeg seeks by keyframe rather than decoding from the
-      // start of the file. A segment holds one keyframe at its beginning, so
-      // this lands on that frame and decodes forward — which is why the
-      // offset is also passed after -i.
-      '-ss', Math.max(0, opts.offset).toFixed(2),
-      '-i', opts.segment,
-      '-frames:v', '1',
-      '-vf', squareHeadFilter(opts.box, opts.width, opts.margin ?? 0.35),
-      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
-    ],
   });
 }
 

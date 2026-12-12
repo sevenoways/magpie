@@ -28,19 +28,13 @@ export interface DetectConfig {
   labels: string[];
 }
 
-export interface RecordConfig {
-  enabled: boolean;
-  /** Keep every second of footage for this many days, events or not. */
+export interface EventsConfig {
+  /** Keep an event, and the still saved with it, for this many days.
+   *
+   *  Magpie keeps no footage: the NVR it watches is the recorder. What it
+   *  keeps is the record of what it saw and who it recognised, which is
+   *  small enough that a generous window costs nothing. */
   retainDays: number;
-  /** Keep footage that overlaps a detection event for this many days. The
-   *  second clock: cheap long-term retention of the moments that mattered,
-   *  short retention of everything else. */
-  retainEventDays: number;
-  /** Length of each segment on disk, seconds. */
-  segmentSeconds: number;
-  /** Seconds of footage before and after an event to include in its clip. */
-  preCapture: number;
-  postCapture: number;
 }
 
 export interface CameraConfig {
@@ -53,7 +47,6 @@ export interface CameraConfig {
   options?: Record<string, unknown>;
   motion?: Partial<MotionConfig>;
   detect?: Partial<DetectConfig>;
-  record?: Partial<RecordConfig>;
   zones?: Zone[];
 }
 
@@ -68,7 +61,7 @@ export interface UpdateConfig {
 export interface MagpieConfig {
   /** HTTP + WebSocket API port. */
   port: number;
-  /** Where clips, snapshots and the event database live. */
+  /** Where snapshots and the event database live. */
   dataDir: string;
   /** Absolute path to ffmpeg, or just "ffmpeg" to use PATH. */
   ffmpegPath: string;
@@ -77,14 +70,14 @@ export interface MagpieConfig {
   updates: UpdateConfig;
   /** Where the event database lives, when it should not live in dataDir.
    *
-   *  Footage belongs wherever there is room for it, and that is routinely a
+   *  Stills belong wherever there is room for them, and that is routinely a
    *  NAS. SQLite does not belong there: its locking is unreliable over SMB and
    *  NFS, and a database that is corrupted by a network hiccup takes every
-   *  event and clip reference with it. So the two can be separated. */
+   *  event with it. So the two can be separated. */
   databaseDir?: string;
   motion: MotionConfig;
   detect: DetectConfig;
-  record: RecordConfig;
+  events: EventsConfig;
   cameras: CameraConfig[];
   /** Keyed by plugin id. A plugin absent from here is still loaded but
    *  receives an empty settings object. */
@@ -102,20 +95,13 @@ export const DEFAULT_CONFIG: MagpieConfig = {
   },
   motion: { threshold: 22, minMagnitude: 0.0035, fps: 5, masks: [] },
   detect: {
-    enabled: true,
+    enabled: false,
     motionGated: true,
     maxFps: 5,
     minScore: 0.45,
     labels: ['person', 'car', 'truck', 'bus', 'bicycle', 'motorcycle', 'cat', 'dog'],
   },
-  record: {
-    enabled: true,
-    retainDays: 3,
-    retainEventDays: 30,
-    segmentSeconds: 10,
-    preCapture: 5,
-    postCapture: 5,
-  },
+  events: { retainDays: 30 },
   cameras: [],
   plugins: {},
 };

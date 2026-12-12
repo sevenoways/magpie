@@ -16,7 +16,7 @@ interface Props {
 }
 
 /**
- * Event review: a filterable list, with the selected event's clip beside it.
+ * Event review: a filterable list, with the selected event's still beside it.
  *
  * Modelled on how you actually use an NVR after something happens — you do not
  * scrub twelve hours of footage, you look at the handful of moments the system
@@ -142,7 +142,6 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                   </span>
                 </span>
                 <span className="camera-meta">
-                  {event.hasClip ? <span className="badge">Clip</span> : null}
                 </span>
               </button>
             ))}
@@ -162,24 +161,12 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
           <div className="empty">Select an event to review it.</div>
         ) : (
           <>
-            {selected.hasClip ? (
-              <video
-                className="player"
-                // Keying by id forces the element to reload when the selection
-                // changes; without it the browser keeps playing the old clip.
-                key={selected.id}
-                src={api.eventClipUrl(selected.id)}
-                controls
-                preload="metadata"
-                poster={selected.hasSnapshot ? api.eventSnapshotUrl(selected.id) : undefined}
-              />
-            ) : selected.hasSnapshot ? (
+            {selected.hasSnapshot ? (
               <img className="player" src={api.eventSnapshotUrl(selected.id)} alt="" />
             ) : (
               <div className="empty">
-                <strong>No media for this event</strong>
-                A clip is cut once the event ends. If recording is off, only
-                snapshots are kept.
+                <strong>No picture for this event</strong>
+                A still is saved as the event opens. Your NVR holds the footage.
               </div>
             )}
 
@@ -199,9 +186,8 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
             {error ? <div className="error">{error}</div> : null}
 
             {/* For the entries that should not be there: a test run, a camera
-                pointed at a television, a detector that invented people. The
-                continuous recording is untouched — only this event, its clip
-                and its snapshot go. */}
+                pointed at a television. Your NVR's own recording is
+                untouched — only this event and its still go. */}
             <div className="filters" style={{ justifyContent: 'flex-end' }}>
               <button
                 className="btn"

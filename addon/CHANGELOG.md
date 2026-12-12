@@ -7,6 +7,34 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.0.0
+
+Magpie stops being an NVR. Your recorder already is one, and is better at it.
+What is left is the part it cannot do: telling you who walked up to the door.
+
+**Removed.** Continuous recording, segments, clips and their retention; the
+timeline API behind them; detection on the camera's sub stream, now off unless
+you turn on `own_detection`; the HomeKit bridge; the synthetic test detector;
+and the scan over recorded footage, which had nothing left to scan.
+
+**Why.** Pointed at a camera behind a Reolink, Magpie wrote a second copy of
+everything that NVR was already keeping — about 4 GB an hour for two channels,
+which filled a 500 GB share and then broke detection, snapshots and face
+recognition with ENOSPC on every write. And the sub stream it detected on ran
+up to 85 seconds behind real time, so the events it raised described a moment
+that had already gone, and the face path, asked for a frame at that moment, got
+the wrong one. Detections now come from the camera's own AI through Home
+Assistant and arrive within a second.
+
+**Upgrading.** `continuous_recording` and `retain_days` are gone from the
+add-on options; `retain_event_days` stays and now means how long an event and
+its still are kept. The `recordings` and `clips` directories under `data_dir`
+are no longer written or pruned — delete them yourself once the update looks
+right. Events already recorded keep their names and faces.
+
+**Unchanged.** Live view, events, snapshots, zones, face recognition and
+naming, the Home Assistant MQTT bridge, ONVIF discovery.
+
 ## 1.28.0
 
 - Look through several held frames, and believe none of them if none has a person

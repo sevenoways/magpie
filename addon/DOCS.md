@@ -1,8 +1,8 @@
 # Magpie NVR
 
-Magpie records your cameras, runs object detection only while something is
-moving, and keeps a clip of every detection. This add-on packages it for Home
-Assistant OS and Supervised installs.
+Magpie recognises faces on cameras your NVR already records, and tells Home
+Assistant who it saw. It keeps no footage of its own. This add-on packages it
+for Home Assistant OS and Supervised installs.
 
 ## Before you start
 
@@ -113,17 +113,14 @@ cameras:
 
 | Option | What it does |
 | --- | --- |
-| `data_dir` | Where footage, clips, snapshots and the database go. Defaults to `/media/magpie`, which puts clips in Home Assistant's media browser. `/share/magpie` keeps them out of it. |
+| `data_dir` | Where the stills and the event database go. Defaults to `/media/magpie`; `/share/magpie` keeps them out of Home Assistant's media browser. |
 | `log_level` | `debug` when a camera will not connect — it logs the exact ffmpeg invocation. |
-| `retain_days` | How long all footage is kept. The setting that decides whether your disk fills. |
-| `retain_event_days` | How long footage overlapping a detection is kept. Cheap, because it is a small fraction of the whole. |
-| `max_unknown` | How many unnamed faces to keep. Default 40, ceiling 2000. Worth raising before scanning stored footage. |
+| `retain_event_days` | How long an event, and the still saved with it, is kept. A few kilobytes each, so a generous window costs almost nothing. |
+| `own_detection` | Magpie's own detector, on the camera's sub stream. Off: the camera's AI decides, which is both sooner and better. Turn it on only for a camera with no detection of its own. |
+| `camera_detections` | Listen to your cameras' own person and vehicle sensors through Home Assistant. |
+| `camera_sensors` | Which sensor belongs to which camera, as `camera_id=binary_sensor.x`, comma separated. |
+| `max_unknown` | How many unnamed faces to keep. Default 40, ceiling 2000. |
 | `heap_mb` | Megabytes of heap Magpie may use. 0 works it out from the machine. Raise it only to ride out a "Reached heap limit" abort loop, which is a bug worth reporting rather than configuring around. |
-
-Two channels of a 5120×1920 recorder wrote about **4 GB an hour** on the
-machine this was tested against — roughly 100 GB a day. Three days of that does
-not fit on most Home Assistant machines, so set `retain_days` to what your disk
-can actually hold before leaving it to run.
 
 Everything else — motion thresholds, which labels to detect, retention, zones —
 lives in `config.yaml`, because an add-on options schema cannot express a zone
@@ -210,12 +207,6 @@ detection rather than at some later tidy-up.
 
 ## What does not work yet
 
-**HomeKit pairing.** The HomeKit plugin announces itself over mDNS, which does
-not cross the add-on's network bridge. It needs `host_network: true` in
-`config.yaml`, which is a real tradeoff — host networking means port clashes
-with anything else on the machine — so it is off by default. Add it if you want
-HomeKit and accept that.
-
 **Hardware decoding.** Magpie decodes in software today. Giving the container
 `/dev/dri` would do nothing yet, so the add-on does not ask for it.
 
@@ -230,23 +221,25 @@ Set `data_dir` to a path on the share. A network share added under **Settings
 → System → Storage** with usage **Share** appears to this app as
 `/share/<name>`, and one added with usage **Media** as `/media/<name>`; the
 difference that matters is that only `/media` shows up in Home Assistant's own
-media browser. Magpie plays its clips either way.
+media browser.
 
 The database stays on local disk regardless — SQLite's locking is unreliable
 over SMB and NFS, and a database lost to a network hiccup takes every event
-and every clip reference with it, while the clips are ordinary files that
-survive almost anything.
+with it, while the stills are ordinary files that survive almost anything.
 
 Changing `data_dir` starts a fresh database: the old events are not migrated,
-and the old footage stays where it was. Magpie notices — the **System** tab
+and the old stills stay where they were. Magpie notices — the **System** tab
 then offers to remove the previous directory, and reports how much that frees.
 It will only ever remove the directory it recorded for itself, only the
 directories it created, and only when nothing else is in there.
 
 ## Storage
 
-Continuous recording fills a disk. The defaults keep three days of footage and
-thirty days of anything overlapping a detection, swept hourly — but three days
-of one 1080p camera is still some tens of gigabytes, and `/media` on a Home
-Assistant Green or a Pi SD card will not take it. Point `data_dir` at network
-or USB storage if that is you.
+Magpie keeps no footage — your NVR is the recorder — so what it stores is one
+still per event plus the database, swept hourly. That is megabytes, not
+gigabytes, and an SD card will take it comfortably.
+
+Before 2.0 Magpie recorded continuously, and two channels of a 5120×1920
+recorder wrote about 4 GB an hour. If you are updating from 1.x, the old
+`recordings` and `clips` directories under `data_dir` are no longer touched or
+pruned: delete them yourself once you are happy with the update.

@@ -4,8 +4,6 @@ import path from 'node:path';
 import type { DetectionEvent, Logger } from '@magpie/sdk';
 
 export interface StoredEvent extends DetectionEvent {
-  /** Path to the extracted clip, once one exists. */
-  clipPath?: string;
   snapshotPath?: string;
 }
 
@@ -16,8 +14,6 @@ export interface EventQuery {
   /** Epoch ms, inclusive. */
   since?: number;
   until?: number;
-  /** Only events that have a clip on disk. */
-  hasClip?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -31,12 +27,11 @@ interface EventRow {
   ended_at: number | null;
   zones: string;
   box: string | null;
-  clip_path: string | null;
   snapshot_path: string | null;
 }
 
 /**
- * Event and segment persistence.
+ * Event persistence.
  *
  * Uses node:sqlite, which ships with Node, so Magpie has no native build step
  * at all — a genuine advantage over the usual better-sqlite3 route when the
@@ -109,7 +104,6 @@ export class EventStore {
         ended_at      INTEGER,
         zones         TEXT NOT NULL DEFAULT '[]',
         box           TEXT,
-        clip_path     TEXT,
         snapshot_path TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_events_started  ON events (started_at DESC);
@@ -120,15 +114,6 @@ export class EventStore {
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
-
-      CREATE TABLE IF NOT EXISTS segments (
-        path       TEXT PRIMARY KEY,
-        camera_id  TEXT NOT NULL,
-        started_at INTEGER NOT NULL,
-        duration   REAL NOT NULL,
-        size       INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS idx_segments_camera ON segments (camera_id, started_at DESC);
     `);
   }
 
@@ -156,10 +141,6 @@ export class EventStore {
         JSON.stringify(event.zones),
         event.box ? JSON.stringify(event.box) : null,
       );
-  }
-
-  setClipPath(eventId: string, clipPath: string): void {
-    this.db.prepare('UPDATE events SET clip_path = ? WHERE id = ?').run(clipPath, eventId);
   }
 
   setSnapshotPath(eventId: string, snapshotPath: string): void {
@@ -193,9 +174,6 @@ export class EventStore {
       where.push('started_at <= ?');
       params.push(query.until);
     }
-    if (query.hasClip) {
-      where.push('clip_path IS NOT NULL');
-    }
     if (query.zone) {
       // zones is a JSON array; a LIKE on the quoted name is exact enough here
       // and avoids requiring the JSON1 extension.
@@ -220,69 +198,8 @@ export class EventStore {
     return rows.length;
   }
 
-  /** Time ranges covered by retained events, for the recorder's retention
-   *  sweep. Padded by the pre/post capture window so the footage around an
-   *  event is protected too, not just the exact seconds of the detection. */
-  eventWindows(paddingSeconds: number, sinceDays: number): Array<{ from: number; to: number }> {
-    const since = Date.now() - sinceDays * 86_400_000;
-    const rows = this.db
-      .prepare('SELECT started_at, ended_at FROM events WHERE started_at >= ?')
-      .all(since) as unknown as Array<{ started_at: number; ended_at: number | null }>;
-    const pad = paddingSeconds * 1000;
-    return rows.map((r) => ({
-      from: r.started_at - pad,
-      to: (r.ended_at ?? r.started_at) + pad,
-    }));
-  }
-
-  recordSegment(segment: {
-    path: string;
-    cameraId: string;
-    startedAt: number;
-    duration: number;
-    size?: number;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO segments (path, camera_id, started_at, duration, size)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(path) DO UPDATE SET duration = excluded.duration, size = excluded.size`,
-      )
-      .run(segment.path, segment.cameraId, segment.startedAt, segment.duration, segment.size ?? 0);
-  }
-
-  /** Segments for a camera within a window, for timeline scrubbing. */
-  querySegments(cameraId: string, from: number, to: number) {
-    return this.db
-      .prepare(
-        `SELECT path, camera_id, started_at, duration, size FROM segments
-         WHERE camera_id = ? AND started_at >= ? AND started_at <= ?
-         ORDER BY started_at ASC`,
-      )
-      .all(cameraId, from, to) as unknown as Array<{
-      path: string;
-      camera_id: string;
-      started_at: number;
-      duration: number;
-      size: number;
-    }>;
-  }
-
-  /** Forget segment rows whose files the recorder has deleted, so the table
-   *  does not grow forever and the timeline stops offering dead links. */
-  pruneSegments(existingPaths: Set<string>, cameraId: string): number {
-    const rows = this.db
-      .prepare('SELECT path FROM segments WHERE camera_id = ?')
-      .all(cameraId) as unknown as Array<{ path: string }>;
-    const stale = rows.filter((r) => !existingPaths.has(r.path));
-    if (!stale.length) return 0;
-    const del = this.db.prepare('DELETE FROM segments WHERE path = ?');
-    for (const row of stale) del.run(row.path);
-    return stale.length;
-  }
-
-  /** Delete event rows older than the event retention window and report them
-   *  in full, so clips and snapshots can be removed alongside them.
+  /** Delete event rows older than the retention window and report them in
+   *  full, so the stills saved with them can be removed alongside them.
    *
    *  The whole row, not just the id: the files are named by event id but they
    *  live under the camera's directory, and the caller cannot know which
@@ -313,17 +230,14 @@ export class EventStore {
     return event;
   }
 
-  stats(): { events: number; segments: number; oldestEvent?: number } {
+  stats(): { events: number; oldestEvent?: number } {
     const events = (
       this.db.prepare('SELECT COUNT(*) AS n FROM events').get() as unknown as { n: number }
-    ).n;
-    const segments = (
-      this.db.prepare('SELECT COUNT(*) AS n FROM segments').get() as unknown as { n: number }
     ).n;
     const oldest = this.db.prepare('SELECT MIN(started_at) AS t FROM events').get() as unknown as {
       t: number | null;
     };
-    return { events, segments, oldestEvent: oldest.t ?? undefined };
+    return { events, oldestEvent: oldest.t ?? undefined };
   }
 
   close(): void {
@@ -346,9 +260,7 @@ function rowToEvent(row: EventRow): StoredEvent {
     state: row.ended_at ? 'end' : 'update',
     zones: safeParse<string[]>(row.zones, []),
     box: row.box ? safeParse(row.box, undefined) : undefined,
-    hasClip: !!row.clip_path,
     hasSnapshot: !!row.snapshot_path,
-    clipPath: row.clip_path ?? undefined,
     snapshotPath: row.snapshot_path ?? undefined,
   };
 }

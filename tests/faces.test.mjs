@@ -25,13 +25,11 @@ import {
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
 import {
-  chooseSegment,
   cropFromStream,
   faceViewBox,
   headBox,
   LIVE_MARGIN,
   pickFullStream,
-  SegmentIndex,
   squareHeadFilter,
 } from '../plugins/recognise-faces/dist/frames.js';
 import fsp from 'node:fs/promises';
@@ -170,54 +168,6 @@ test('similarity is a dot product of unit vectors', () => {
 });
 
 /**
- * Finding the frame a face is in.
- *
- * Magpie's snapshots are the detection frame — 640 pixels wide, however large
- * the camera's picture is — so on a 5120-wide stream a person ten metres away
- * arrives with a face four pixels across. A scan of 129 real snapshots found
- * nothing, correctly. The recording kept the whole frame, and these are the
- * two pieces of arithmetic that decide which frame gets looked at and which
- * part of it: pick the wrong segment and the answer is a confident name for
- * somebody who was there a minute earlier.
- */
-test('the segment covering a moment is the newest closed one before it', () => {
-  // 13:00:00, 13:00:20, 13:00:40, and 13:01:00 still open.
-  const names = ['20261201-130000.mp4', '20261201-130020.mp4', '20261201-130040.mp4', '20261201-130100.mp4'];
-  const at = (h, m, s) => new Date(2026, 11, 1, h, m, s).getTime();
-
-  assert.deepEqual(chooseSegment(names, at(13, 0, 25)), { name: '20261201-130020.mp4', offset: 5 });
-  assert.deepEqual(chooseSegment(names, at(13, 0, 0)), { name: '20261201-130000.mp4', offset: 0 });
-
-  // The newest file is the one ffmpeg still has open: an mp4 with no moov atom
-  // cannot be read at all, so a moment inside it has no frame yet.
-  assert.equal(chooseSegment(names, at(13, 1, 10)), undefined);
-
-  // Before any footage, and no footage at all.
-  assert.equal(chooseSegment(names, at(12, 59, 0)), undefined);
-  assert.equal(chooseSegment([], at(13, 0, 25)), undefined);
-
-  // Non-segments in the directory are ignored rather than parsed.
-  assert.deepEqual(
-    chooseSegment([...names, 'clip.mp4', 'notes.txt'], at(13, 0, 45)),
-    { name: '20261201-130040.mp4', offset: 5 },
-  );
-});
-
-test('a moment in a recording gap has no frame', () => {
-  // Recording stopped after 13:00:20 and resumed an hour later. The moment
-  // belongs to neither file, and seeking an hour into a twenty-second segment
-  // would hand back its last frame — a different minute, possibly a different
-  // person.
-  const names = ['20261201-130000.mp4', '20261201-130020.mp4', '20261201-140000.mp4'];
-  const gap = new Date(2026, 11, 1, 13, 30, 0).getTime();
-  assert.equal(chooseSegment(names, gap), undefined);
-
-  // Just inside the segment is still fine.
-  const inside = new Date(2026, 11, 1, 13, 0, 25).getTime();
-  assert.deepEqual(chooseSegment(names, inside), { name: '20261201-130020.mp4', offset: 5 });
-});
-
-/**
  * Showing a face at a size somebody can judge.
  *
  * The queue used to offer a 64-pixel square and ask who it was. These cover
@@ -351,53 +301,6 @@ test('the cap is read from settings, within reason', () => {
 });
 
 /**
- * One listing for a scan, not one per event.
- *
- * The scan of stored events read the segment directory once for every event
- * it looked at. On the Pi that is a few hundred reads of a thirty-thousand
- * file directory over SMB, and a sorted array of thirty thousand objects
- * thrown away each time, while the same process records two cameras.
- */
-test('the segment index answers many events from one directory read', async () => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'magpie-index-'));
-  try {
-    const camDir = path.join(dir, 'cam1');
-    await fsp.mkdir(camDir, { recursive: true });
-    const names = ['20251101-100000.mp4', '20251101-100010.mp4', '20251101-100020.mp4'];
-    for (const name of names) await fsp.writeFile(path.join(camDir, name), '');
-
-    const index = await SegmentIndex.read(dir, 'cam1');
-    assert.equal(index.size, 3);
-
-    const at = Date.parse('2025-11-01T10:00:14');
-    const hit = index.find(at);
-    // The newest segment is the one ffmpeg still has open, so the moment
-    // lands in the middle one, four seconds in.
-    assert.equal(path.basename(hit.path), '20251101-100010.mp4');
-    assert.equal(hit.offset, 4);
-
-    // It agrees with the function it replaces, which is the point: this is
-    // the same decision made once instead of once per event.
-    assert.deepEqual(index.find(at), {
-      path: path.join(camDir, chooseSegment(names, at).name),
-      offset: chooseSegment(names, at).offset,
-    });
-
-    // A moment with no footage before it, and one in the open segment, are
-    // both "no footage" rather than a wrong answer.
-    assert.equal(index.find(Date.parse('2025-11-01T09:59:00')), undefined);
-    assert.equal(index.find(Date.parse('2025-11-01T10:00:25')), undefined);
-
-    // A camera that never recorded answers the same way rather than throwing.
-    const empty = await SegmentIndex.read(dir, 'cam-that-never-ran');
-    assert.equal(empty.size, 0);
-    assert.equal(empty.find(at), undefined);
-  } finally {
-    await fsp.rm(dir, { recursive: true, force: true });
-  }
-});
-
-/**
  * Picking the stream to look at.
  *
  * Getting this wrong is silent and total: the detect stream is 640 wide by
@@ -448,7 +351,7 @@ test('a camera that never sends a frame does not hang the grab', async () => {
   assert.ok(Date.now() - started < 10_000, 'it gave up rather than waiting forever');
 });
 
-test('the live margin matches the recorded one, deliberately', () => {
+test('the live margin is the one the square crop was tuned for', () => {
   // It used to be larger, to buy back the second of walking between the
   // detection and the live grab. That was set while the crop was secretly
   // 1.5x wider than tall; with the square honest, the old 0.6 handed the

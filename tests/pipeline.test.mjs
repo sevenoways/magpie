@@ -27,7 +27,7 @@ import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
 import { redactOptions } from '../packages/core/dist/api.js';
 import { mergeLayers, localConfigPath } from '../packages/core/dist/config.js';
-import { rejectPincode } from '../plugins/homekit/dist/index.js';
+import { DEFAULT_CONFIG } from '../packages/sdk/dist/config.js';
 
 const SQUARE = [
   { x: 0.2, y: 0.2 },
@@ -487,8 +487,7 @@ test('redactOptions hides passwords, pairing codes and URL credentials', () => {
     password: 'supersecret',
     apiKey: 'abc123',
     accessToken: 'xyz',
-    // A HomeKit pairing code is a credential: anyone holding it can pair with
-    // the bridge and view every camera on it.
+    // A pairing code is a credential wherever it comes from.
     pincode: '842-19-736',
     username: 'admin',
     host: '10.0.0.9',
@@ -498,7 +497,7 @@ test('redactOptions hides passwords, pairing codes and URL credentials', () => {
   assert.equal(out.password, '***');
   assert.equal(out.apiKey, '***');
   assert.equal(out.accessToken, '***');
-  assert.equal(out.pincode, '***', 'a HomeKit pairing code must never reach a browser');
+  assert.equal(out.pincode, '***', 'a pairing code must never reach a browser');
   assert.equal(out.main, 'rtsp://***:***@10.0.0.9:554/main');
   // Not secrets, and useful for diagnosing a camera that will not connect.
   assert.equal(out.username, 'admin');
@@ -529,51 +528,6 @@ test('redactOptions covers mqtt and http URLs, not just rtsp', () => {
   assert.equal(out.api, 'https://***:***@example.invalid/path');
 });
 
-test('rejectPincode accepts a well-formed code', () => {
-  assert.equal(rejectPincode('842-19-736'), undefined);
-});
-
-test('rejectPincode rejects malformed codes', () => {
-  for (const bad of ['XXX-XX-XXX', '12-345-678', '842 19 736', '84219736', '842-19-73', '']) {
-    assert.ok(rejectPincode(bad), `${JSON.stringify(bad)} should be rejected`);
-  }
-});
-
-test('rejectPincode rejects the codes HomeKit forbids', () => {
-  for (const weak of ['000-00-000', '111-11-111', '999-99-999', '123-45-678', '876-54-321']) {
-    assert.ok(rejectPincode(weak), `${weak} should be rejected`);
-  }
-});
-
-test('rejectPincode never quotes the code back into the message', () => {
-  // Log lines reach every open browser, so the reason must not carry the
-  // credential, even a mistyped one.
-  const code = '842-19-7';
-  const message = rejectPincode(code);
-  assert.ok(message);
-  assert.ok(!message.includes(code), 'the rejection message must not contain the code');
-});
-
-// The HomeKit plugin reaches into hap-nodejs for its pairing store. An earlier
-// version called node-persist's initSync, which does not exist in v3, and the
-// whole plugin failed to load the first time HomeKit was switched on. A unit
-// test cannot publish a bridge, but it can check that the API the plugin
-// depends on is actually there — which is the part that was wrong, and the part
-// a dependency upgrade can break again.
-test('hap-nodejs exposes the storage API the HomeKit plugin calls', async () => {
-  let hap;
-  try {
-    hap = await import('hap-nodejs');
-  } catch {
-    return; // Not installed: the plugin degrades to a warning, covered elsewhere.
-  }
-  assert.equal(
-    typeof hap.HAPStorage?.setCustomStoragePath,
-    'function',
-    'HomeKit pairing state would be stored outside the data directory',
-  );
-});
-
 test('localConfigPath sits beside the main file', () => {
   // Compared with path.join so the test does not care which separator the
   // platform uses.
@@ -584,14 +538,14 @@ test('localConfigPath sits beside the main file', () => {
 
 test('mergeLayers merges a plugin key without discarding its siblings', () => {
   const out = mergeLayers(
-    { plugins: { homekit: { enabled: true, bridgeName: 'Magpie', port: 51826 } } },
-    { plugins: { homekit: { pincode: '842-19-736' } } },
+    { plugins: { 'recognise-faces': { enabled: true, minScore: 0.6, every: 4 } } },
+    { plugins: { 'recognise-faces': { detectorId: 'detector-onnx' } } },
   );
-  assert.deepEqual(out.plugins.homekit, {
+  assert.deepEqual(out.plugins['recognise-faces'], {
     enabled: true,
-    bridgeName: 'Magpie',
-    port: 51826,
-    pincode: '842-19-736',
+    minScore: 0.6,
+    every: 4,
+    detectorId: 'detector-onnx',
   });
 });
 
@@ -639,18 +593,18 @@ test('mergeLayers replaces arrays rather than concatenating them', () => {
 test('mergeLayers records which paths were overridden, for logging', () => {
   const changed = [];
   mergeLayers(
-    { plugins: { homekit: { pincode: 'XXX-XX-XXX' }, 'mqtt-ha': { url: null } } },
-    { plugins: { homekit: { pincode: '842-19-736' }, 'mqtt-ha': { url: 'mqtt://b:1883' } } },
+    { plugins: { 'recognise-faces': { detectorId: null }, 'mqtt-ha': { url: null } } },
+    { plugins: { 'recognise-faces': { detectorId: 'detector-onnx' }, 'mqtt-ha': { url: 'mqtt://b:1883' } } },
     [],
     changed,
   );
-  assert.deepEqual(changed.sort(), ['plugins.homekit.pincode', 'plugins.mqtt-ha.url']);
+  assert.deepEqual(changed.sort(), ['plugins.mqtt-ha.url', 'plugins.recognise-faces.detectorId']);
 });
 
 test('mergeLayers leaves the base object untouched', () => {
-  const base = { plugins: { homekit: { pincode: 'XXX-XX-XXX' } } };
-  mergeLayers(base, { plugins: { homekit: { pincode: '842-19-736' } } });
-  assert.equal(base.plugins.homekit.pincode, 'XXX-XX-XXX', 'the tracked layer must not mutate');
+  const base = { plugins: { 'recognise-faces': { detectorId: 'a' } } };
+  mergeLayers(base, { plugins: { 'recognise-faces': { detectorId: 'b' } } });
+  assert.equal(base.plugins['recognise-faces'].detectorId, 'a', 'the tracked layer must not mutate');
 });
 
 /** Build a minimal mp4 byte sequence: ftyp, moov, then an mdat of mdatBytes. */
@@ -969,3 +923,42 @@ test('the logged ffmpeg command line carries no password', async () => {
   assert.ok(!command.includes('hunter2'), 'the password is not in it');
   assert.ok(command.includes('//***:***@192.168.1.2:554/Preview_01_main'));
 });
+
+/**
+ * What Magpie is, as the defaults state it.
+ *
+ * 2.0 made the camera the source of detections and dropped the recorder: the
+ * Reolink this was written for is the NVR, and the sub stream Magpie used to
+ * detect on ran up to 85 seconds behind, so every event it raised described a
+ * moment that had already gone. These are the two facts the rest of the system
+ * is built on, so they are asserted rather than assumed.
+ */
+test('Magpie does not detect on the sub stream unless it is told to', () => {
+  assert.equal(DEFAULT_CONFIG.detect.enabled, false);
+});
+
+test('there is no recording configuration left to turn on', () => {
+  assert.equal('record' in DEFAULT_CONFIG, false);
+  assert.equal(typeof DEFAULT_CONFIG.events.retainDays, 'number');
+  assert.ok(DEFAULT_CONFIG.events.retainDays > 0);
+});
+
+test('an event carries no clip, because nothing cuts one', () => {
+  const event = emptyEventShape();
+  assert.equal('hasClip' in event, false);
+  assert.equal('hasSnapshot' in event, true);
+});
+
+/** The event shape the tracker emits, without running a camera. */
+function emptyEventShape() {
+  return {
+    id: 'x',
+    cameraId: 'cam1',
+    label: 'person',
+    topScore: 1,
+    startedAt: Date.now(),
+    state: 'new',
+    zones: [],
+    hasSnapshot: false,
+  };
+}

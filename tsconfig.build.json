@@ -20,12 +20,6 @@
       "path": "./plugins/mqtt-ha"
     },
     {
-      "path": "./plugins/homekit"
-    },
-    {
-      "path": "./plugins/detect-demo"
-    },
-    {
       "path": "./plugins/discover-onvif"
     },
     {

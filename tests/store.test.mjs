@@ -30,7 +30,6 @@ const event = (id, overrides = {}) => ({
   label: 'person',
   topScore: 0.9,
   zones: [],
-  hasClip: false,
   hasSnapshot: false,
   ...overrides,
 });
@@ -40,14 +39,12 @@ test('deleting an event hands back what was deleted, once', async () => {
   db.upsertEvent(event('a'));
   db.upsertEvent(event('b'));
   db.setSnapshotPath('a', '/data/snapshots/cam1/a.jpg');
-  db.setClipPath('a', '/data/clips/cam1/a.mp4');
 
   const deleted = db.deleteEvent('a');
-  // The paths come back, because the caller is what removes the files and it
-  // has no other way of knowing where they are.
+  // The path comes back, because the caller is what removes the file and it
+  // has no other way of knowing where it is.
   assert.equal(deleted.id, 'a');
   assert.equal(deleted.snapshotPath, '/data/snapshots/cam1/a.jpg');
-  assert.equal(deleted.clipPath, '/data/clips/cam1/a.mp4');
 
   assert.equal(db.getEvent('a'), undefined);
   // And only that one.

@@ -24,8 +24,6 @@ export interface DetectionEvent {
   box?: BoundingBox;
   /** Zones this object has entered at any point during the event. */
   zones: string[];
-  /** Whether a clip has been written for this event. */
-  hasClip: boolean;
   hasSnapshot: boolean;
 }
 
@@ -56,7 +54,6 @@ export interface MagpieEvents {
   'event.new': DetectionEvent;
   'event.update': DetectionEvent;
   'event.end': DetectionEvent;
-  'recording.segment': { cameraId: string; path: string; startedAt: number; duration: number };
   'devices.changed': { count: number };
   'log': { level: 'debug' | 'info' | 'warn' | 'error'; scope: string; message: string; at: number };
 }

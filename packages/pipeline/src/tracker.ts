@@ -237,7 +237,6 @@ export class ObjectTracker {
       topScore: track.topScore,
       box: track.box,
       zones: [...track.zones],
-      hasClip: false,
       hasSnapshot: false,
     };
   }

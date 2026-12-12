@@ -2,8 +2,8 @@ name: Magpie NVR
 version: "1.28.0"
 slug: magpie
 description: >-
-  Local-first NVR: motion-gated object detection, continuous recording,
-  event clips, MQTT discovery and HomeKit.
+  Face recognition and notifications for cameras your NVR already records:
+  detections come from the camera, Magpie names the faces.
 url: https://github.com/sevenoways/magpie
 # The Supervisor pulls this instead of building, which is the only route that
 # works when this repository is added as an add-on repository: a git add-on is
@@ -52,9 +52,8 @@ map:
   - type: app_config
     read_only: false
     path: /addon_config
-  # Footage. /media is the sensible default because Home Assistant's media
-  # browser can then play the clips; /share works too if you would rather keep
-  # them out of it.
+  # Where the stills and the event database live. /media is the sensible
+  # default; /share works too if you would rather keep them out of it.
   - type: media
     read_only: false
   - type: share
@@ -62,19 +61,11 @@ map:
 options:
   data_dir: /media/magpie
   log_level: info
-  # On, because that is what Magpie did before this switch existed and an
-  # update should not silently stop recording. Turn it off if the camera sits
-  # behind an NVR that already keeps the footage: Magpie then detects,
-  # notifies and recognises faces without writing a second copy of everything.
-  # Two channels of 5120x1920 are about 4 GB an hour, so the second copy is
-  # what fills the disk. Existing footage is still pruned when this is off.
-  continuous_recording: true
-  # Retention lives here rather than only in config.yaml because it is the
-  # setting that decides whether a disk fills up, and on a Home Assistant
-  # machine config.yaml is behind a share the File editor cannot reach.
-  # Measured on a Reolink recorder: two channels of 5120x1920 wrote about
-  # 4 GB an hour, so three days of it is not a small number.
-  retain_days: 3
+  # How long an event, and the still saved with it, is kept. Magpie stores no
+  # footage — your NVR is the recorder — so this is a few kilobytes an event
+  # and a generous window costs almost nothing. Retention lives here rather
+  # than only in config.yaml because on a Home Assistant machine config.yaml
+  # is behind a share the File editor cannot reach.
   retain_event_days: 30
   # Off, and it stays off unless someone decides otherwise. Recognising which
   # person rather than that a person builds a list including visitors and
@@ -101,6 +92,11 @@ options:
   # own detector to see them on the sub stream. The camera decides what it is
   # looking at; Magpie still works out where in the frame, so a face can be
   # cut from it.
+  # Magpie's own detector, running on the camera's sub stream. Off: the sub
+  # stream is a small, late picture, and a camera that does its own AI tells
+  # Magpie sooner and more accurately. Turn it on only for a camera that has
+  # no detection of its own.
+  own_detection: false
   camera_detections: false
   # Which Home Assistant sensor belongs to which camera, as
   # cameraId=entity_id pairs separated by commas. For example:
@@ -120,13 +116,12 @@ options:
 schema:
   data_dir: str
   log_level: list(debug|info|warn|error)
-  continuous_recording: bool
-  retain_days: int(1,365)
   retain_event_days: int(1,3650)
   face_recognition: bool
   max_unknown: int(1,2000)
   face_min_score: float(0.1,0.99)
   warm_frames: bool
+  own_detection: bool
   camera_detections: bool
   camera_sensors: str?
   heap_mb: int(0,4096)

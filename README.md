@@ -1,19 +1,22 @@
 # Magpie
 
-A local-first NVR and camera integration platform. Motion-gated AI object
-detection, 24/7 recording with object-aware retention, a plugin core, and
-bridges to Home Assistant and HomeKit.
+Face recognition and notifications for cameras an NVR already records.
 
-Built on two ideas that turn out to be orthogonal — spend compute only when
-something cheap says to, and keep the core ignorant of everything specific:
+Magpie keeps no footage. Your recorder does that, and does it better: it has
+the disks, it never drops a frame, and it was built for the job. What it
+cannot do is tell you *who* walked up to the door. That is the whole of what
+Magpie is for.
 
-| Recording and detection | Core and plugins |
+| Who it is | How it is built |
 | --- | --- |
-| Cheap motion detection gates expensive inference | A thin core that only hosts plugins and an event bus |
-| Zones and masks, so a passing car isn't an event | Typed device interfaces, so the core knows nothing about camera brands |
-| Two-clock retention: short for all footage, long for events | Bridges to other ecosystems as plugins, not core features |
-| Review events, don't scrub hours of video | Hot-reloadable plugins written in one language |
-| Record by stream copy — never re-encode | One pairing covers every camera |
+| Detections come from the camera's own AI, not from a second-guessing copy | A thin core that only hosts plugins and an event bus |
+| A face is cut from a main-stream frame held from the moment of the event | Typed device interfaces, so the core knows nothing about camera brands |
+| Unknown faces queue up to be named; known ones are recognised | Bridges to other ecosystems as plugins, not core features |
+| Notifications into Home Assistant | Hot-reloadable plugins written in one language |
+
+**2.0 removed the recorder.** Continuous recording, segments, clips, their
+retention, and detection on the camera's sub stream are gone — see
+[the changelog](addon/CHANGELOG.md) for why.
 
 Everything runs on your own machine. Nothing is sent anywhere, with one
 exception you control: pressing **Check for updates** on the System tab asks
@@ -22,41 +25,33 @@ GitHub what the latest published version is. There is no timer behind it, and
 
 ## Status
 
-Version 1.0, which here means it runs a household's cameras rather than that
-everything in it is proven. Honest summary:
+Version 2.0, which here means it does one job on a household's cameras rather
+than that everything in it is proven. Honest summary:
 
-- **Verified on real hardware.** A Reolink RLN8-410 recorder: ONVIF discovery
-  found it from one address and turned four profiles into two cameras, each
-  recording its 5120×1920 main stream while detection runs on the 1920×720
-  substream. Motion gating, YOLOv8 detection, event tracking, snapshots,
-  continuous recording, clip extraction and playback all work against it, on a
-  Raspberry Pi 5, with footage on a NAS and the database on local disk. The
-  Home Assistant add-on is installed and running there, live view included.
-- **Verified, but not against a camera.** Face recognition: both models run,
-  faces are found in photographs at the right place, the same face under
-  different light and scale scores 0.96 while two different people score 0.24,
-  and naming, matching and forgetting work against a running server. Faces are
-  looked for in the recording rather than only in the snapshot — a snapshot is
-  the 640-wide detection frame, so on a 5120-wide camera anyone a few metres
-  away has a face four pixels across, and a scan of 129 real snapshots found
-  nothing at all. Cutting the person out of the recorded segment at full
-  resolution is checked end to end against real files, but what has not
-  happened yet is a real person walking past a camera and arriving in the
-  People tab — the parts are tested, the join is not.
+- **Verified end to end, on real hardware.** A Reolink RLN8-410 and a
+  Raspberry Pi 5. The camera's own person sensor fires, Magpie places the
+  person on a main-stream frame held from within a second of the event, cuts
+  the head out at full resolution, finds a face in it and queues it to be
+  named. Walked past the door in daylight: trigger to face in the queue, eight
+  seconds, with the frame 0.7s from the event.
+- **Known limits, measured rather than guessed.** A face needs to be close.
+  Someone across the road is about 2% of the frame wide, which leaves a face
+  around 37 pixels — below the floor, and correctly discarded. At night the
+  IR illuminator overexposes a face at close range, which is a camera setting,
+  not something Magpie can fix.
 - **Implemented, not verified.** The Home Assistant MQTT bridge (no broker was
-  available), HomeKit (unpaired, and it needs host networking to announce
-  itself at all), the RTSP vendor presets for brands other than Reolink, and
-  the network-wide ONVIF scan, which cannot work inside the add-on because
+  available), the RTSP vendor presets for brands other than Reolink, and the
+  network-wide ONVIF scan, which cannot work inside the add-on because
   multicast does not cross a container bridge.
 - **Not built.** Audio, two-way talk, PTZ, licence-plate recognition,
   low-latency WebRTC or HLS live view, hardware-accelerated decoding, and
   authentication of its own. See [docs/roadmap.md](docs/roadmap.md).
 
-112 unit tests pass, over the parts where being wrong is invisible: clip
-boundaries and mp4 integrity, ONVIF parsing and channel grouping, the MJPEG
-splitter, face decoding and matching, which recorded segment covers a moment,
-what event deletion removes, path safety for the cleanup and for the files
-deletion unlinks, and version comparison.
+180 unit tests pass, over the parts where being wrong is invisible: ONVIF
+parsing and channel grouping, the MJPEG splitter, face decoding and matching,
+which held frame covers a moment, the Home Assistant websocket handshake and
+its keepalive, what event deletion removes, path safety for the cleanup and
+for the files deletion unlinks, and version comparison.
 
 ### Security posture
 
@@ -65,8 +60,8 @@ Magpie has **no authentication**. It assumes a trusted LAN. Do not expose port
 
 Secrets belong in `config/config.local.yaml`, which is gitignored — see
 [Keeping secrets out of git](#keeping-secrets-out-of-git). Wherever they are
-configured, camera passwords, the MQTT password, the HomeKit pairing code, and
-credentials embedded in stream URLs are redacted from `/api/config` before it
+configured, camera passwords, the MQTT password, and credentials embedded in
+stream URLs are redacted from `/api/config` before it
 reaches a browser, and stripped from log lines. The
 pairing code counts as a secret: anyone holding it can pair with the bridge and
 view every camera on it.
@@ -103,8 +98,7 @@ npm run dev
 Then open <http://localhost:8080>.
 
 The shipped `config/config.yaml` already points at the synthetic camera, so you
-should see a live tile, motion flagging, and segments accumulating under
-`data/recordings/`.
+should see a live tile and motion flagging.
 
 ### Adding a real camera
 
@@ -112,23 +106,22 @@ The short way is to let the camera tell you. Open the dashboard, put the
 address of a camera or NVR into **Add a camera**, and Magpie asks it over
 ONVIF what it carries:
 
-- a camera answers with its streams, and Magpie pairs the largest to recording
-  and the smallest to detection, which is the setting that matters most for CPU
-  and the one people most often get wrong;
+- a camera answers with its streams, and Magpie marks the largest as the one
+  to cut faces from and the smallest as the live preview;
 - an NVR answers with one profile per channel, so one address can yield eight
   cameras at once, correctly separated.
 
 What it writes is an ordinary `camera-rtsp` entry — nothing ONVIF-specific
 survives into the config — with the clean URLs in `config.yaml` and the
 credentialed ones in `config.local.yaml`. Cameras are built at startup, so
-restart to begin recording.
+restart to pick one up.
 
 **Scan network** sends a WS-Discovery probe, which finds devices without an
 address, but multicast does not cross a container network bridge: inside the
 Home Assistant app it usually finds nothing even when cameras are there. Typing
 the address always works.
 
-A camera or NVR on a different subnet from Home Assistant will record perfectly
+A camera or NVR on a different subnet from Home Assistant works perfectly
 well, but every frame then crosses a router, and the cameras go dark together
 the day that routing changes. [docs/moving-the-nvr.md](docs/moving-the-nvr.md)
 walks through moving one onto the same network, and what to check if you would
@@ -205,15 +198,18 @@ throughput rather than accuracy — about 90 inferences a second against 15.
 > to ONNX and work with this decoder are YOLOX and RTMDet, both Apache-2.0.
 > Magpie's own code is MIT.
 
-Without a model, Magpie still runs: you get motion detection, recording and live
-view, just no object labels.
+A model is needed to place the person on the frame before the face is cut out,
+which is what `detect-onnx` does. Without one you still get live view and the
+camera's own detections, but no crop and so no faces.
 
-### Testing the event pipeline without a model
+### Detections from the camera, not from Magpie
 
-Set `plugins.detect-demo.enabled: true` in the config. A synthetic detector
-reports fabricated detections on a timer, which exercises events, snapshots,
-clips, MQTT and HomeKit end to end. It logs a warning while active, and should
-never be left on in a real installation.
+This is the default, and the point of 2.0. `detect-reolink` subscribes to your
+cameras' own person and vehicle sensors through Home Assistant and raises a
+Magpie event the instant one fires. Magpie's own detector, which runs on the
+camera's small sub stream, stays off unless you turn `own_detection` on — on
+the install this was written for those sub streams ran up to 85 seconds behind
+real time, so every event they produced described a moment that had gone.
 
 ## Home Assistant
 
@@ -238,7 +234,7 @@ one is usually what you want for automations: it lets a template act on
 
 Magpie ships as an add-on, which is the shortest path if you run Home Assistant
 OS or Supervised: the dashboard lands in the sidebar behind Home Assistant's own
-login, the broker is wired up for you, and clips show in the media browser.
+login, the broker is wired up for you.
 
 Add this repository from the app store: **Settings → Apps → Install app**, then
 **Menu → Repositories → Add**, and paste the URL there. Magpie then appears in
@@ -276,9 +272,9 @@ no add-on store. Build the same image by hand and point it at your broker:
 docker build -f addon/Dockerfile -t magpie .
 ```
 
-The honest caveats, in full, are in [addon/DOCS.md](addon/DOCS.md): HomeKit
-pairing needs host networking and so is off, the optional direct port has no
-authentication of its own, and decoding is in software today.
+The honest caveats, in full, are in [addon/DOCS.md](addon/DOCS.md): the
+optional direct port has no authentication of its own, and decoding is in
+software today.
 
 ## Naming people
 
@@ -303,30 +299,10 @@ scores 0.96, two different people score 0.24, and the threshold sits at 0.45 —
 well above the model's own benchmark figure, because naming a stranger wrongly
 is worse than naming nobody.
 
-## HomeKit
-
-```yaml
-plugins:
-  homekit:
-    enabled: true
-    pincode: XXX-XX-XXX   # eight digits of your own, as 123-45-678
-    hardwareEncoder: nvenc
-```
-
-Disabled by default because publishing a bridge announces itself on your local
-network, which should be a deliberate choice. Cameras appear as one bridge, so
-a single pairing covers all of them.
-
-There is no default pairing code. Magpie refuses to publish the bridge until you
-set one, and rejects the runs HomeKit itself forbids, because a code shipped in
-the repository would be the same in every copy — and holding it is enough to
-pair and watch every camera. Motion sensors and snapshots are the solid
-part; live streaming is implemented but unverified against a real Home app.
-
 ## Configuration
 
-Cameras inherit the top-level `motion`, `detect` and `record` blocks and
-override individual keys. The settings that actually matter:
+Cameras inherit the top-level `motion` and `detect` blocks and override
+individual keys. The settings that actually matter:
 
 | Setting | What it does |
 | --- | --- |
@@ -334,15 +310,8 @@ override individual keys. The settings that actually matter:
 | `motion.threshold` | Per-pixel delta that counts as change. Raise it if night-time sensor grain triggers motion. |
 | `detect.motionGated` | Only infer while something moves. The single biggest performance decision. |
 | `detect.maxFps` | Caps inference during sustained motion. |
-| `record.retainDays` | How long all footage is kept. |
-| `record.retainEventDays` | How long footage overlapping an event is kept. |
-| `record.preCapture` | Seconds before an event to include in its clip. Why a clip shows someone walking up, not just standing there. |
-
-A clip opens at the start of the segment holding its pre-capture window rather
-than at the exact second, so `preCapture` is a floor and you will usually get
-more. Stream copy can only begin on a keyframe, and the segment files carry one
-at their start and nowhere else; cutting closer would mean re-encoding, which
-Magpie does not do. Expect up to one segment of extra lead-in.
+| `detect.enabled` | Magpie's own detector, on the sub stream. Off: the camera decides. |
+| `events.retainDays` | How long an event, and the still saved with it, is kept. |
 
 Zones and masks use normalised 0..1 coordinates, so they survive a resolution
 change. Draw them in the **Zones** tab and they are written back to
@@ -351,7 +320,7 @@ change. Draw them in the **Zones** tab and they are written back to
 ### Keeping secrets out of git
 
 `config.yaml` is meant to be committed. Camera passwords, the MQTT password and
-the HomeKit pairing code are not. So anything in `config/config.local.yaml` is
+the MQTT password are not. So anything in `config/config.local.yaml` is
 merged over `config.yaml` at startup, and `*.local.yaml` is gitignored.
 
 ```yaml
@@ -385,10 +354,10 @@ values.
                  └───────┬──────────────┬───────────┬─────────┬──────────────┘
                          │ VideoCamera  │ Object-   │ Bridge  │ Bridge
                          │              │ Detector  │         │
-   cameras ──► ffmpeg ──► motion gate ──► inference ──► tracker ──► events
-                 │  (one cheap decode)   (only when    (one event   │
-                 │                        moving)      per object)  │
-                 └──► ffmpeg stream copy ──► segments ──► clips ◄────┘
+   camera AI ──► Home Assistant ──► detect-reolink ─────────► events
+                                                               │
+   cameras ──► ffmpeg (sub) ──► live view ──► MJPEG            │
+          └──► ffmpeg (main, keyframes) ──► held frames ──► face ──► person
                                                 │
                                       SQLite (node:sqlite)
                                                 │
@@ -401,7 +370,7 @@ Full reasoning in [docs/architecture.md](docs/architecture.md).
 
 ```
 packages/sdk        Types and plugin contract. Depends on nothing.
-packages/pipeline   ffmpeg supervision, motion, tracking, recording.
+packages/pipeline   ffmpeg supervision, motion, tracking.
 packages/core       Event bus, config, plugin host, store, HTTP/WS API.
 packages/web        React + Vite dashboard.
 plugins/*           Each a self-contained plugin discovered at startup.
@@ -410,7 +379,7 @@ addon/              Home Assistant add-on: image, options schema, run script.
 .github/workflows/  CI, and the add-on image build.
 config/config.yaml  Your configuration. Committed.
 config/config.local.yaml  Secrets, merged over the above. Gitignored.
-data/               Recordings, clips, snapshots, database. Gitignored.
+data/               Snapshots and the event database. Gitignored.
 models/             ONNX models. Gitignored.
 ```
 
