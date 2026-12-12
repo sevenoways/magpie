@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.27.0
+
+- Keep the Home Assistant socket awake by asking
+
 ## 1.26.0
 
 - Find the person on the frame the face path already holds
