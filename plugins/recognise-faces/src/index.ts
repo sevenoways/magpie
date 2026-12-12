@@ -34,7 +34,7 @@ import {
   LOCATE_WIDTH,
   LOCATE_HEIGHT,
 } from './locate.js';
-import { WarmFrames } from './warm.js';
+import { WarmFrames, type WarmFrame } from './warm.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
@@ -194,11 +194,30 @@ const DEFAULT_DETECTOR = 'detector-onnx';
 /**
  * Lowest detector confidence to accept as the thing the camera reported.
  *
- * Lenient on purpose: the camera has already decided that a person is
- * there, so this is only being asked where, not whether. Refusing a
- * genuine person at 0.45 would throw away an event the camera is sure of.
+ * It started at 0.3, reasoned out as: the camera has already decided a
+ * person is there, so this is only being asked *where*, not whether. That
+ * was wrong, and wrong in a familiar way — it is the 0.6 face threshold
+ * that put a car's grille in the naming queue, one layer down. On the first
+ * real walk the held frame turned out to contain nobody, and at 0.3 the
+ * detector picked the bottom-left corner of the tarmac and called it a
+ * person with a perfectly ordinary-looking box.
+ *
+ * The camera being sure is not evidence about *this frame*. If the person
+ * is not in the picture, no threshold makes one appear, and a confident
+ * crop of pavement is worse than no crop: it is what reaches the naming
+ * queue and wastes the one thing the person has to do by hand.
  */
-const DEFAULT_LOCATE_SCORE = 0.3;
+const DEFAULT_LOCATE_SCORE = 0.5;
+/**
+ * How many held frames to look through.
+ *
+ * Costs one run of the model each, on a detector that warms up in about
+ * 200ms, and only for events that arrive without a box — so a few an hour,
+ * not five a second. Cheap against the alternative of missing the walk.
+ */
+const LOCATE_FRAMES = 3;
+/** Good enough to stop looking at further frames. */
+const LOCATE_ENOUGH = 0.7;
 
 /**
  * How many debug crops to keep.
@@ -375,14 +394,21 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * that finds nothing and one that works.
    */
   /**
-   * Find the thing the camera saw, on a frame we already hold.
+   * Find the thing the camera saw, in the frames we already hold.
    *
    * Only for events that arrive without a box, which in practice means
-   * events from the camera's own AI. The detector is a device like any
-   * other, so this asks the host for it rather than depending on which
-   * detector plugin happens to be installed.
+   * events from the camera's own AI. Several frames rather than one,
+   * because only keyframes are kept and a person walking past is in some of
+   * them and not others; the best-scoring frame wins and is the one cropped
+   * from, so the picture searched and the picture cut are the same picture.
+   *
+   * Returns nothing if no frame holds a convincing person. That is the
+   * honest answer, and a missing face is better than a face made of tarmac.
    */
-  private async locate(event: FaceEvent, jpeg: Buffer): Promise<BoundingBox | undefined> {
+  private async locate(
+    event: FaceEvent,
+    frames: readonly WarmFrame[],
+  ): Promise<{ box: BoundingBox; frame: WarmFrame; score: number } | undefined> {
     const host = this.host;
     if (!host) return undefined;
 
@@ -390,28 +416,55 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const detector = host.getDevice<ObjectDetector>(detectorId);
     if (!detector?.detect) throw new Error(`no detector called ${detectorId}`);
 
-    const size = jpegSize(jpeg);
-    if (!size) throw new Error('the held frame was not a readable JPEG');
-
     // An event with no label at all is not something the detector can be
     // asked about; person is both the overwhelming case and the only one
     // the face path has any use for.
     const label = event.label ?? 'person';
-    const rgb = await toRgb({ ffmpegPath: host.config.ffmpegPath, jpeg });
-    const results = await detector.detect({
-      rgb,
-      width: LOCATE_WIDTH,
-      height: LOCATE_HEIGHT,
-      labels: [label],
-    });
+    const floor = this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE;
+    let best: { box: BoundingBox; frame: WarmFrame; score: number } | undefined;
+    let looked = 0;
 
-    const best = bestFor(results, label, this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE);
-    if (!best) return undefined;
-    const box = unletterbox(best.box, size.width, size.height);
-    host.log.debug(
-      `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%`,
+    for (const frame of frames) {
+      const size = jpegSize(frame.jpeg);
+      if (!size) continue;
+      looked += 1;
+
+      const rgb = await toRgb({ ffmpegPath: host.config.ffmpegPath, jpeg: frame.jpeg });
+      const results = await detector.detect({
+        rgb,
+        width: LOCATE_WIDTH,
+        height: LOCATE_HEIGHT,
+        labels: [label],
+      });
+
+      const found = bestFor(results, label, floor);
+      if (found && (!best || found.score > best.score)) {
+        best = {
+          box: unletterbox(found.box, size.width, size.height),
+          frame,
+          score: found.score,
+        };
+      }
+      // No point paying for more frames once one is clearly right.
+      if (best && best.score >= LOCATE_ENOUGH) break;
+    }
+
+    if (!best) {
+      // Worth saying: this is the difference between "nobody walked past"
+      // and "somebody did and we could not see them", and only the log can
+      // tell them apart afterwards.
+      host.log.debug(
+        `looked at ${looked} held frame(s) for ${event.cameraId} and found no ${label} above ${floor}`,
+      );
+      return undefined;
+    }
+
+    const gap = Math.round((best.frame.at - event.startedAt) / 100) / 10;
+    host.log.info(
+      `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%, ` +
+        `on the frame ${gap >= 0 ? '+' : ''}${gap}s from the event (of ${looked} looked at)`,
     );
-    return box;
+    return best;
   }
 
   private async examineLive(event: FaceEvent): Promise<void> {
@@ -440,7 +493,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // at is already in the past. Fetching one instead takes about seven
     // seconds on this stream, which is why that path is now the fallback and
     // not the way it is normally done.
-    const warm = this.warm?.nearest(event.cameraId, event.startedAt);
+    let warm = this.warm?.nearest(event.cameraId, event.startedAt);
     const ffmpegPath = this.host.config.ffmpegPath;
 
     // Where in the frame to look.
@@ -452,13 +505,21 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // search than the sub stream, and it costs one run of the model per
     // event rather than five a second for ever.
     let box = event.box;
-    if (!box && warm) {
-      box = await this.locate(event, warm.jpeg).catch((err: Error) => {
+    if (!box) {
+      const candidates =
+        this.warm?.nearestMany(event.cameraId, event.startedAt, LOCATE_FRAMES) ?? [];
+      const found = await this.locate(event, candidates).catch((err: Error) => {
         this.host?.log.debug(
           `could not place the ${event.label ?? 'person'} on ${event.cameraId}: ${err.message}`,
         );
         return undefined;
       });
+      if (found) {
+        box = found.box;
+        // Crop from the frame the person was actually found in, not from
+        // whichever happened to be nearest the clock.
+        warm = found.frame;
+      }
     }
     if (!box) {
       // Said out loud, because this is the one way a person event can go

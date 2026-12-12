@@ -11,7 +11,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { splitJpegs, nearestFrame, keepRecent } from '../plugins/recognise-faces/dist/warm.js';
+import {
+  splitJpegs,
+  nearestFrame,
+  nearestFrames,
+  keepRecent,
+} from '../plugins/recognise-faces/dist/warm.js';
 
 /** A stand-in JPEG: the real markers, arbitrary innards. */
 const jpeg = (body) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(body), Buffer.from([0xff, 0xd9])]);
@@ -96,4 +101,46 @@ test('keepRecent drops the stale but never empties the store', () => {
   // falling back to a fetch, which is staler again.
   assert.equal(kept.length, 1);
   assert.equal(kept[0].jpeg.toString(), 'also ancient');
+});
+
+test('nearestFrames offers several, closest first', () => {
+  // One frame is too thin a basis: only keyframes are kept, so a walk past
+  // the drive lands in some and not others.
+  const frames = [
+    { at: 1000, jpeg: Buffer.from('a') },
+    { at: 5000, jpeg: Buffer.from('b') },
+    { at: 7000, jpeg: Buffer.from('c') },
+    { at: 9000, jpeg: Buffer.from('d') },
+  ];
+  const picked = nearestFrames(frames, 6000, 6000, 3);
+  assert.deepEqual(picked.map((f) => f.at), [5000, 7000, 9000]);
+});
+
+test('nearestFrames reaches backwards as readily as forwards', () => {
+  const frames = [
+    { at: 4000, jpeg: Buffer.from('a') },
+    { at: 8000, jpeg: Buffer.from('b') },
+  ];
+  assert.deepEqual(nearestFrames(frames, 5000, 6000, 2).map((f) => f.at), [4000, 8000]);
+});
+
+test('nearestFrames refuses frames too far from the moment', () => {
+  // The same guard nearestFrame has, and for the same reason: a frame from
+  // minutes ago handed back as though it were the moment is how crops of
+  // empty tarmac happen.
+  const frames = [
+    { at: 1000, jpeg: Buffer.from('a') },
+    { at: 60000, jpeg: Buffer.from('b') },
+  ];
+  assert.deepEqual(nearestFrames(frames, 60500, 6000, 3).map((f) => f.at), [60000]);
+});
+
+test('nearestFrames gives back nothing when nothing is near', () => {
+  assert.deepEqual(nearestFrames([{ at: 0, jpeg: Buffer.from('a') }], 99000, 6000, 3), []);
+  assert.deepEqual(nearestFrames([], 1000, 6000, 3), []);
+});
+
+test('nearestFrames honours the limit', () => {
+  const frames = [1000, 1100, 1200, 1300, 1400].map((at) => ({ at, jpeg: Buffer.alloc(0) }));
+  assert.equal(nearestFrames(frames, 1200, 6000, 3).length, 3);
 });

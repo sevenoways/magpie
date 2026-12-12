@@ -133,6 +133,31 @@ export function nearestFrame(
 }
 
 /**
+ * The frames near a moment, closest first.
+ *
+ * One frame is too thin a basis. Only keyframes are kept, so "nearest" can
+ * be a second or two either side of the moment, and a walk past the drive
+ * is caught in one of those and not the other. The first real test of the
+ * camera-triggered path picked a frame from five seconds before the event,
+ * with nobody in it at all, and the detector — asked where the person was
+ * in a picture containing no person — obligingly pointed at some tarmac.
+ *
+ * Handing back several lets the caller ask the detector which of them
+ * actually has somebody in it, and believe none of them if none does.
+ */
+export function nearestFrames(
+  frames: readonly WarmFrame[],
+  atMs: number,
+  withinMs: number,
+  limit: number,
+): WarmFrame[] {
+  return frames
+    .filter((frame) => Math.abs(frame.at - atMs) <= withinMs)
+    .sort((a, b) => Math.abs(a.at - atMs) - Math.abs(b.at - atMs))
+    .slice(0, limit);
+}
+
+/**
  * The frames worth keeping, oldest first.
  *
  * Always leaves one behind however old it is: a camera with a long keyframe
@@ -242,6 +267,11 @@ export class WarmStream {
     return nearestFrame(this.frames, atMs, withinMs);
   }
 
+  /** The frames near a moment, closest first. */
+  nearestMany(atMs: number, limit: number, withinMs = NEAREST_MS): WarmFrame[] {
+    return nearestFrames(this.frames, atMs, withinMs, limit);
+  }
+
   private take(chunk: Buffer): void {
     this.pending = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
     const { frames, rest } = splitJpegs(this.pending);
@@ -324,6 +354,10 @@ export class WarmFrames {
 
   nearest(cameraId: string, atMs: number, withinMs?: number): WarmFrame | undefined {
     return this.readers.get(cameraId)?.stream.nearest(atMs, withinMs);
+  }
+
+  nearestMany(cameraId: string, atMs: number, limit: number, withinMs?: number): WarmFrame[] {
+    return this.readers.get(cameraId)?.stream.nearestMany(atMs, limit, withinMs) ?? [];
   }
 
   /** How many frames are held for a camera. For the log, not for logic. */
