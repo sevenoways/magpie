@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.28.0
+
+- Look through several held frames, and believe none of them if none has a person
+
 ## 1.27.0
 
 - Keep the Home Assistant socket awake by asking
