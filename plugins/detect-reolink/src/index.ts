@@ -65,7 +65,7 @@ const DEFAULT_MIN_SCORE = 0.4;
  */
 const STALE_MS = 10_000;
 
-export default class DetectReolinkPlugin implements MagpiePlugin {
+export class DetectReolinkPlugin implements MagpiePlugin {
   readonly id = 'detect-reolink';
   readonly name = 'Camera detections';
 
@@ -226,4 +226,13 @@ export default class DetectReolinkPlugin implements MagpiePlugin {
 function describe(box: { x: number; y: number; width: number; height: number }): string {
   const pct = (value: number): string => `${Math.round(value * 100)}%`;
   return `${pct(box.width)}x${pct(box.height)} at ${pct(box.x)},${pct(box.y)}`;
+}
+
+/**
+ * The loader calls this; it does not construct a class. A class as the
+ * default export imports cleanly, type-checks, and then throws at startup,
+ * which is how 1.23.0 shipped a plugin that was never there.
+ */
+export default function createPlugin(): MagpiePlugin {
+  return new DetectReolinkPlugin();
 }
