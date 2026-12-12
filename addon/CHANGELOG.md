@@ -7,6 +7,19 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.1.1
+
+### Changed
+
+- The event preview stays on screen while the list scrolls. The list holds
+  fifty events and the preview sat in normal flow beside it, so choosing
+  anything more than a screen down carried the picture off the top of the
+  window — you picked an event and then had to scroll back up to look at what
+  you had picked. It now sticks where it already rests, so nothing jumps, and
+  a tall preview scrolls inside itself rather than running past the window.
+  On a narrow screen, where the preview is already stacked above the list,
+  nothing changes.
+
 ## 2.1.0
 
 - Find the broker every start, and give people one line each

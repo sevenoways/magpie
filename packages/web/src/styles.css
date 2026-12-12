@@ -559,6 +559,21 @@ button:focus-visible {
   align-items: start;
 }
 
+/* The preview stays put while the list scrolls past it.
+ *
+ * The list runs to fifty events and the preview sat in normal flow beside
+ * it, so choosing an event a few screens down carried the picture off the
+ * top of the window: you picked something and then had to scroll back up to
+ * see what you had picked. 76px is where the panel already rests — the 56px
+ * topbar plus main's 20px padding — so it catches without jumping. A long
+ * preview scrolls inside itself rather than growing past the window. */
+.review-detail {
+  position: sticky;
+  top: 76px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+}
+
 @media (max-width: 1040px) {
   .split {
     grid-template-columns: 1fr;
@@ -574,6 +589,13 @@ button:focus-visible {
   /* And the video gets the width it now has. */
   .split .player {
     width: 100%;
+  }
+
+  /* Stacked, it is already the first thing on screen, and sticking it there
+     would pin it over the list it is meant to sit above. */
+  .split .review-detail {
+    position: static;
+    max-height: none;
   }
 }
 
