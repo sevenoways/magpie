@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.26.0
+
+- Find the person on the frame the face path already holds
+
 ## 1.25.0
 
 - Export the camera-detection plugin the way the loader loads it
