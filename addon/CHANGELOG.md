@@ -9,21 +9,7 @@ at the time.
 
 ## 2.3.0
 
-### Fixed
-
-- **Magpie started keeping records again.** Since 2.0.0 it had stopped, and
-  said nothing. Events were written to the store in exactly one place — the
-  camera worker's own handler — which was right while Magpie did its own
-  detecting. 2.0.0 turned that off and left the camera's AI as the only
-  source of events, and that is a plugin: it emits straight onto the bus and
-  never goes near a worker. So every detection since fired, notified Home
-  Assistant, and vanished. The Events tab went on showing the last day Magpie
-  had detected for itself, frozen at the same count, while the house was
-  being told about people in real time. Events are now stored wherever they
-  come from, and there is a test for it.
-- Events from the camera's AI get a still. The worker saved one for events it
-  raised itself; an event that never passed through it had none, so every new
-  row in the Events tab would have been blank.
+- Start keeping records again
 
 ## 2.2.2
 
