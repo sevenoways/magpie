@@ -1,6 +1,6 @@
 {
   "name": "magpie",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "private": true,
   "description": "Face recognition and notifications for cameras your NVR already records.",
   "license": "MIT",

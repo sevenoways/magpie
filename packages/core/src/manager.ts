@@ -1,4 +1,5 @@
 import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   DeviceInterface,
@@ -29,7 +30,7 @@ const RETENTION_INTERVAL_MS = 3_600_000;
  * what those pipelines emit.
  */
 export class CameraManager {
-  private faceWired = false;
+  private busWired = false;
 
   private workers = new Map<string, CameraWorker>();
   private retentionTimer?: NodeJS.Timeout;
@@ -57,8 +58,34 @@ export class CameraManager {
     // what lets the Events list say who was at the door rather than
     // "person". Wired once: startAll runs again on a config reload, and two
     // subscriptions would mean two writes of the same name.
-    if (!this.faceWired) {
-      this.faceWired = true;
+    if (!this.busWired) {
+      this.busWired = true;
+
+      // Write down every event, wherever it came from.
+      //
+      // upsertEvent used to be called in one place: the camera worker's own
+      // handler, which was right while Magpie did its own detecting. 2.0.0
+      // turned that off and left the camera's AI as the only source — and
+      // that is a plugin, which emits straight onto the bus and never goes
+      // near the worker. So from 2.0.0 until this was noticed, not one event
+      // was written down. They fired, they notified, and they vanished; the
+      // Events tab went on showing the last day Magpie detected for itself,
+      // frozen, while the house was being told about people in real time.
+      for (const name of ['event.new', 'event.update', 'event.end'] as const) {
+        bus.on(name, (event) => {
+          try {
+            store.upsertEvent(event);
+          } catch (err) {
+            log.warn(`could not store event ${event.id}: ${(err as Error).message}`);
+          }
+        });
+      }
+
+      // And give it a picture. The worker saves one for events it raised
+      // itself; an event from the camera's AI never passed through it, so
+      // without this every row in the Events tab would be blank.
+      bus.on('event.new', (event) => void this.captureSnapshot(event.id, event.cameraId));
+
       bus.on('face.recognised', ({ eventId, name, similarity }) => {
         try {
           store.setPerson(eventId, name, similarity);
@@ -127,6 +154,28 @@ export class CameraManager {
     log.info(`camera ${camera.id} started (${streams.length} stream(s))`);
   }
 
+  /** Save a still for an event that did not bring one.
+   *
+   *  Best effort on purpose: a camera that is briefly unreachable should cost
+   *  the event its picture, not its existence. */
+  private async captureSnapshot(eventId: string, cameraId: string): Promise<void> {
+    const { config, store, log } = this.opts;
+    const worker = this.workers.get(cameraId);
+    if (!worker) return;
+
+    const file = path.join(config.dataDir, 'snapshots', cameraId, `${eventId}.jpg`);
+    if (existsSync(file)) return;
+
+    try {
+      const jpeg = await worker.takeSnapshot();
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, jpeg);
+      store.setSnapshotPath(eventId, file);
+    } catch (err) {
+      log.debug(`no snapshot for ${eventId}: ${(err as Error).message}`);
+    }
+  }
+
   private wireWorker(worker: CameraWorker, camera: CameraConfig): void {
     const { bus, store, config, log } = this.opts;
 
@@ -134,8 +183,9 @@ export class CameraManager {
     worker.on('motion', (payload) => bus.emit('camera.motion', payload));
     worker.on('detections', (payload) => bus.emit('detection.raw', payload));
 
+    // No store call here: the bus handler wired in startAll persists every
+    // event, so this one is written by the same path as a plugin's.
     worker.on('event', ({ event, kind }) => {
-      store.upsertEvent(event);
       if (kind === 'new') bus.emit('event.new', event);
       else if (kind === 'update') bus.emit('event.update', event);
       else bus.emit('event.end', event);

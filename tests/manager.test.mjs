@@ -1,0 +1,94 @@
+/**
+ * Events reaching the store, whoever raised them.
+ *
+ * upsertEvent was called in exactly one place: the camera worker's own
+ * handler. That was right while Magpie did its own detecting. 2.0.0 turned
+ * that off and left the camera's AI as the only source of events — and that
+ * is a plugin, which emits straight onto the bus and never goes near a
+ * worker. So from 2.0.0 onward nothing was written down at all. Events fired,
+ * Home Assistant was notified, and they vanished; the Events tab went on
+ * showing the last day Magpie had detected for itself, frozen, with no
+ * warning that it had stopped keeping records.
+ *
+ * It is a quiet enough failure that it is worth a test rather than care.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { CameraManager } from '../packages/core/dist/manager.js';
+import { EventBus } from '../packages/core/dist/bus.js';
+import { EventStore } from '../packages/core/dist/store.js';
+import { DEFAULT_CONFIG } from '../packages/sdk/dist/config.js';
+
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+
+const detection = (id, overrides = {}) => ({
+  id,
+  cameraId: 'cam1',
+  state: 'new',
+  startedAt: Date.now(),
+  label: 'person',
+  topScore: 0.9,
+  zones: [],
+  hasSnapshot: false,
+  ...overrides,
+});
+
+async function running() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'magpie-manager-'));
+  const bus = new EventBus();
+  const store = new EventStore(dir, quiet);
+  const manager = new CameraManager({
+    config: { ...DEFAULT_CONFIG, dataDir: dir, cameras: [] },
+    configFile: path.join(dir, 'config.yaml'),
+    bus,
+    store,
+    plugins: {},
+    log: quiet,
+  });
+  await manager.startAll();
+  return { bus, store, manager };
+}
+
+test('an event a plugin puts on the bus is written down', async () => {
+  const { bus, store, manager } = await running();
+
+  bus.emit('event.new', detection('e1'));
+
+  const [found] = store.queryEvents({});
+  assert.equal(found?.id, 'e1');
+  assert.equal(found?.label, 'person');
+  await manager.stopAll();
+});
+
+test('a name recognised on it is written down too', async () => {
+  const { bus, store, manager } = await running();
+
+  bus.emit('event.new', detection('e1'));
+  bus.emit('face.recognised', {
+    cameraId: 'cam1',
+    eventId: 'e1',
+    personId: 'p1',
+    name: 'Diaz Xavier',
+    similarity: 0.61,
+    at: Date.now(),
+  });
+
+  const [found] = store.queryEvents({});
+  assert.equal(found?.personName, 'Diaz Xavier');
+  assert.equal(found?.personScore, 0.61);
+  await manager.stopAll();
+});
+
+test('the end of an event does not create a second row', async () => {
+  const { bus, store, manager } = await running();
+
+  bus.emit('event.new', detection('e1'));
+  bus.emit('event.end', detection('e1', { state: 'end', endedAt: Date.now() }));
+
+  assert.equal(store.queryEvents({}).length, 1);
+  await manager.stopAll();
+});
