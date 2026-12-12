@@ -29,6 +29,8 @@ const RETENTION_INTERVAL_MS = 3_600_000;
  * what those pipelines emit.
  */
 export class CameraManager {
+  private faceWired = false;
+
   private workers = new Map<string, CameraWorker>();
   private retentionTimer?: NodeJS.Timeout;
   private detector?: ObjectDetector;
@@ -47,8 +49,24 @@ export class CameraManager {
   ) {}
 
   async startAll(): Promise<void> {
-    const { config, log } = this.opts;
+    const { config, log, bus, store } = this.opts;
     const enabled = config.cameras.filter((c) => c.enabled !== false);
+
+    // A recognition lands seconds after the event it belongs to, and comes
+    // from a plugin that cannot reach the store itself. Writing it here is
+    // what lets the Events list say who was at the door rather than
+    // "person". Wired once: startAll runs again on a config reload, and two
+    // subscriptions would mean two writes of the same name.
+    if (!this.faceWired) {
+      this.faceWired = true;
+      bus.on('face.recognised', ({ eventId, name, similarity }) => {
+        try {
+          store.setPerson(eventId, name, similarity);
+        } catch (err) {
+          log.warn(`could not record ${name} on ${eventId}: ${(err as Error).message}`);
+        }
+      });
+    }
 
     if (!enabled.length) {
       log.warn(`no cameras configured; add one to ${this.opts.configFile}`);

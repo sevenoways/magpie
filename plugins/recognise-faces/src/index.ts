@@ -700,6 +700,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         this.host.log.info(
           `${match.person.name} on ${event.cameraId} (${(match.similarity * 100).toFixed(0)}%)`,
         );
+        // Out loud, where the rest of Magpie can hear it. Until 2.2.0 the
+        // line above was the whole of it: the name reached a log file and
+        // stopped there, so the house could be told somebody was at the door
+        // and never who.
+        this.host.emit('face.recognised', {
+          cameraId: event.cameraId,
+          eventId: event.id,
+          personId: match.person.id,
+          name: match.person.name,
+          similarity: match.similarity,
+          at: Date.now(),
+        });
         // A confident sighting in different conditions is worth remembering.
         if (isUsefulExample(face.embedding, match.person)) {
           match.person.embeddings.push(face.embedding);
@@ -708,6 +720,13 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         continue;
       }
 
+      // Nobody matched. Said just as loudly, because at two in the morning
+      // this is the one worth waking up for.
+      this.host.emit('face.unknown', {
+        cameraId: event.cameraId,
+        eventId: event.id,
+        at: Date.now(),
+      });
       await this.remember(event, face.embedding, image, face);
     }
   }

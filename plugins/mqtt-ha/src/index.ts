@@ -2,6 +2,7 @@ import {
   DeviceInterface,
   type DetectionEvent,
   type DeviceDescriptor,
+  type FaceSighting,
   type Logger,
   type PluginHost,
   type MagpiePlugin,
@@ -140,6 +141,9 @@ class MqttHaPlugin implements MagpiePlugin {
     host.on('event.update', (event) => this.onEvent(event, true));
     host.on('event.end', (event) => this.onEvent(event, false));
 
+    host.on('face.recognised', (sighting) => this.onFace(sighting));
+    host.on('face.unknown', (sighting) => this.onFace(sighting));
+
     // Seed the device list from config so discovery can run even before the
     // camera plugin has reported in.
     this.devices = host.config.cameras.map((camera) => ({
@@ -250,6 +254,31 @@ class MqttHaPlugin implements MagpiePlugin {
         });
       }
 
+      // Who, not merely whether.
+      //
+      // Two entities rather than one, because they answer different
+      // questions. The sensor is the current answer and is retained, so it
+      // survives a restart and reads correctly on a dashboard. But a sensor
+      // only triggers an automation when its state CHANGES, and the same
+      // person arriving twice running does not change it — so the same
+      // sighting also goes out as an event, which fires every time.
+      this.announce('sensor', nodeId, 'last_person', {
+        ...common,
+        name: 'Last person',
+        unique_id: `magpie_${nodeId}_last_person`,
+        state_topic: `${this.prefix}/${device.id}/person/last`,
+        json_attributes_topic: `${this.prefix}/${device.id}/person/attributes`,
+        icon: 'mdi:account-eye',
+      });
+
+      this.announce('event', nodeId, 'face', {
+        ...common,
+        name: 'Face',
+        unique_id: `magpie_${nodeId}_face`,
+        state_topic: `${this.prefix}/${device.id}/person/event`,
+        event_types: ['recognised', 'unknown'],
+      });
+
       this.announce('sensor', nodeId, 'status', {
         ...common,
         name: 'Status',
@@ -285,6 +314,44 @@ class MqttHaPlugin implements MagpiePlugin {
         this.publish(`${this.prefix}/${device.id}/${sanitise(label)}/occupancy`, 'OFF', true);
       }
     }
+  }
+
+  /** A face, named or not, on its way to Home Assistant.
+   *
+   *  The confidence travels with the name on purpose. A match at 47% and a
+   *  match at 95% are not the same claim, and a notification that renders
+   *  them identically invites the reader to trust both equally. */
+  private onFace(sighting: FaceSighting): void {
+    const known = Boolean(sighting.name);
+    const name = sighting.name ?? 'Unknown';
+    const confidence =
+      sighting.similarity === undefined ? null : Math.round(sighting.similarity * 100);
+
+    const attributes = {
+      name,
+      known,
+      confidence,
+      event_id: sighting.eventId,
+      at: new Date(sighting.at).toISOString(),
+    };
+
+    // Retained: this is a standing answer to "who was last seen here", and it
+    // should still read correctly after Home Assistant restarts.
+    this.publish(`${this.prefix}/${sighting.cameraId}/person/last`, name, true);
+    this.publish(
+      `${this.prefix}/${sighting.cameraId}/person/attributes`,
+      JSON.stringify(attributes),
+      true,
+    );
+
+    // Not retained: an event is a thing that happened, and replaying last
+    // night's arrival to Home Assistant every time it reconnects would be a
+    // lie about the present.
+    this.publish(
+      `${this.prefix}/${sighting.cameraId}/person/event`,
+      JSON.stringify({ event_type: known ? 'recognised' : 'unknown', ...attributes }),
+      false,
+    );
   }
 
   private announce(

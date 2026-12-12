@@ -50,6 +50,9 @@ const PUSHED_EVENTS: MagpieEventName[] = [
   'event.new',
   'event.update',
   'event.end',
+  // So the Events list can put the name on a row that is already drawn: the
+  // face pass finishes seconds after the event appeared.
+  'face.recognised',
   'log',
 ];
 

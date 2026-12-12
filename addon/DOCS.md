@@ -150,6 +150,50 @@ plugins:
 
 A `url` set there always wins over the one the Supervisor offers.
 
+### What you get per camera
+
+| Entity | What it is for |
+|---|---|
+| `binary_sensor.<camera>_motion` | Something moved |
+| `binary_sensor.<camera>_person_detected` | and the camera thinks it was a person |
+| `binary_sensor.<camera>_<label>_detected` | car, dog, bicycle and the rest |
+| `sensor.<camera>_last_person` | **who** was last recognised here |
+| `event.<camera>_face` | fires on every face, named or not |
+| `sensor.<camera>_status` | online or not (diagnostic) |
+
+`sensor.<camera>_last_person` holds the name, or `Unknown` when the face
+matched nobody. Its attributes carry `confidence` (0-100), `known`,
+`event_id` and `at`. It is retained, so it still reads correctly after Home
+Assistant restarts.
+
+Use `event.<camera>_face` to trigger on, not the sensor. A sensor only fires
+an automation when its state *changes*, and the same person arriving twice in
+a row does not change it — so the second arrival would notify nobody.
+
+```yaml
+automation:
+  - alias: Who is at the front door
+    triggers:
+      - trigger: state
+        entity_id: event.rln8_410_channel_1_face
+    actions:
+      - action: notify.mobile_app
+        data:
+          message: >-
+            {% set a = trigger.to_state.attributes %}
+            {{ a.name }} at the front door
+            {%- if a.confidence %} ({{ a.confidence }}% match){%- endif %}
+```
+
+The confidence is worth keeping in the message. A match at 47% and a match at
+95% are not the same claim, and a notification that renders them identically
+invites you to trust both equally.
+
+The name arrives about three seconds after the camera triggers, because the
+face is only looked for once the person has been located. If you want an
+instant alert as well, trigger that one on `person_detected` and treat the
+named one as the answer that follows.
+
 ## Updates
 
 The **System** tab has a **Check for updates** button. It asks GitHub for the

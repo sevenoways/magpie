@@ -5,6 +5,10 @@ import type { DetectionEvent, Logger } from '@magpie/sdk';
 
 export interface StoredEvent extends DetectionEvent {
   snapshotPath?: string;
+  /** Who Magpie recognised on this event, if anyone. */
+  personName?: string;
+  /** How close that match was, 0..1. */
+  personScore?: number;
 }
 
 export interface EventQuery {
@@ -28,6 +32,8 @@ interface EventRow {
   zones: string;
   box: string | null;
   snapshot_path: string | null;
+  person_name: string | null;
+  person_score: number | null;
 }
 
 /**
@@ -104,7 +110,9 @@ export class EventStore {
         ended_at      INTEGER,
         zones         TEXT NOT NULL DEFAULT '[]',
         box           TEXT,
-        snapshot_path TEXT
+        snapshot_path TEXT,
+        person_name   TEXT,
+        person_score  REAL
       );
       CREATE INDEX IF NOT EXISTS idx_events_started  ON events (started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_events_camera   ON events (camera_id, started_at DESC);
@@ -115,6 +123,28 @@ export class EventStore {
         value TEXT NOT NULL
       );
     `);
+
+    // person_name and person_score arrived in 2.2.0, and the table above is
+    // only created when it is absent — so an install with events already in
+    // it would never get the columns. Asking SQLite what it has is cheaper
+    // and clearer than adding them and swallowing the error.
+    const columns = this.db.prepare('PRAGMA table_info(events)').all() as { name: string }[];
+    const have = new Set(columns.map((c) => c.name));
+    if (!have.has('person_name')) this.db.exec('ALTER TABLE events ADD COLUMN person_name TEXT');
+    if (!have.has('person_score')) this.db.exec('ALTER TABLE events ADD COLUMN person_score REAL');
+  }
+
+  /** Record who was recognised on an event.
+   *
+   *  Separate from upsertEvent because it arrives late: the face pass runs
+   *  after the person has been located, a couple of seconds behind the event
+   *  itself, by which time the tracker may have written the row several
+   *  times. Folding it into the upsert would mean every ordinary update
+   *  carrying a name it does not know and clearing one it does. */
+  setPerson(id: string, name: string | undefined, score: number | undefined): void {
+    this.db
+      .prepare('UPDATE events SET person_name = ?, person_score = ? WHERE id = ?')
+      .run(name ?? null, score ?? null, id);
   }
 
   /** Insert or update an event. Called on every new/update/end transition, so
@@ -262,6 +292,8 @@ function rowToEvent(row: EventRow): StoredEvent {
     box: row.box ? safeParse(row.box, undefined) : undefined,
     hasSnapshot: !!row.snapshot_path,
     snapshotPath: row.snapshot_path ?? undefined,
+    personName: row.person_name ?? undefined,
+    personScore: row.person_score ?? undefined,
   };
 }
 

@@ -513,6 +513,13 @@ button:focus-visible {
   border: 1px solid var(--border);
 }
 
+/* A name is not a zone, and should not look like one. */
+.badge-person {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
 .event-title {
   display: flex;
   align-items: baseline;

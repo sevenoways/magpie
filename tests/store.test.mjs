@@ -77,3 +77,44 @@ test('retention reports whole events, not just their ids', async () => {
 
   db.close();
 });
+
+/**
+ * The name on the event.
+ *
+ * A recognition arrives a second or two after the event it belongs to, from
+ * a plugin that cannot reach the store, so it is written separately. Before
+ * 2.2.0 it was not written at all: the name reached a log line and stopped
+ * there, which is why Home Assistant could be told somebody was at the door
+ * but never who.
+ */
+test('a recognised name is kept on the event and comes back with it', async () => {
+  const db = await store();
+  db.upsertEvent(event('e1'));
+
+  db.setPerson('e1', 'Diaz Xavier', 0.6);
+
+  const [found] = db.queryEvents({});
+  assert.equal(found.personName, 'Diaz Xavier');
+  assert.equal(found.personScore, 0.6);
+});
+
+test('an event nobody was recognised on carries no name', async () => {
+  const db = await store();
+  db.upsertEvent(event('e1'));
+
+  const [found] = db.queryEvents({});
+  assert.equal(found.personName, undefined);
+  assert.equal(found.personScore, undefined);
+});
+
+test('a later update does not wipe the name off an event', async () => {
+  const db = await store();
+  db.upsertEvent(event('e1'));
+  db.setPerson('e1', 'Diaz Xavier', 0.6);
+
+  // The tracker goes on writing the row while the person is still in shot.
+  db.upsertEvent(event('e1', { state: 'end', endedAt: Date.now() }));
+
+  const [found] = db.queryEvents({});
+  assert.equal(found.personName, 'Diaz Xavier');
+});

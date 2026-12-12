@@ -7,6 +7,35 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.2.0
+
+### Added
+
+- **Magpie says who, not just whether.** Recognising a face used to end at a
+  log line: the name existed for the width of one line of text and was then
+  gone. The event store never learned it, nothing was published, and so Home
+  Assistant could be told somebody was at the door but never who — which is
+  the half of the question worth answering. A recognition is now an event in
+  its own right, and so is a face that matched nobody.
+- Two new entities per camera. `sensor.<camera>_last_person` holds the name,
+  or `Unknown`, with `confidence`, `known`, `event_id` and `at` as attributes;
+  it is retained, so it survives a Home Assistant restart.
+  `event.<camera>_face` fires on every face. Trigger automations on the event,
+  not the sensor: a sensor only fires when its state changes, and the same
+  person arriving twice running does not change it.
+- The confidence travels with the name everywhere it goes. A match at 47% and
+  one at 95% are not the same claim, and anything that renders them
+  identically invites you to trust both equally.
+- The Events list shows the name on the row, and the review panel gives it a
+  **Recognised** line. The name lands a second or two after the row is drawn,
+  so it is pushed to the dashboard rather than waiting for a reload.
+
+### Changed
+
+- The event store keeps `person_name` and `person_score`. Existing databases
+  get the columns added on first start; nothing is rewritten and no events are
+  touched.
+
 ## 2.1.1
 
 - Keep the event preview on screen while the list scrolls

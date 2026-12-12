@@ -44,6 +44,20 @@ export interface DetectionEvent {
   zones: string[];
   box?: BoundingBox;
   hasSnapshot: boolean;
+  /** Who was recognised on this event, if anyone. Arrives a second or two
+   *  after the event itself, so a row is often drawn before it is known. */
+  personName?: string;
+  /** How close that match was, 0..1. */
+  personScore?: number;
+}
+
+export interface FaceSighting {
+  cameraId: string;
+  eventId: string;
+  personId?: string;
+  name?: string;
+  similarity?: number;
+  at: number;
 }
 
 export interface KnownPerson {
@@ -369,6 +383,7 @@ type SocketMessage =
   | { event: 'camera.state'; payload: { cameraId: string; status: CameraSummary['status']; message?: string } }
   | { event: 'camera.motion'; payload: { cameraId: string; motion: boolean; magnitude: number } }
   | { event: 'event.new' | 'event.update' | 'event.end'; payload: DetectionEvent }
+  | { event: 'face.recognised'; payload: FaceSighting }
   | { event: 'log'; payload: LogLine }
   | { event: string; payload: unknown };
 
@@ -458,6 +473,22 @@ export function useLiveFeed(): LiveState {
               // Merge rather than replace: an 'end' payload may not carry the
               // snapshot flag yet, and we do not want to lose what we already knew.
               next[index] = { ...next[index], ...event };
+              return next;
+            });
+            break;
+          }
+          // The name, landing on a row that is usually already on screen.
+          case 'face.recognised': {
+            const sighting = message.payload as FaceSighting;
+            setEvents((prev) => {
+              const index = prev.findIndex((e) => e.id === sighting.eventId);
+              if (index === -1) return prev;
+              const next = [...prev];
+              next[index] = {
+                ...next[index],
+                personName: sighting.name,
+                personScore: sighting.similarity,
+              };
               return next;
             });
             break;

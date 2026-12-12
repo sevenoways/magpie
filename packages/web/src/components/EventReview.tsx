@@ -133,6 +133,17 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                         {zone}
                       </span>
                     ))}
+                    {/* The name, where there is one. Reading a list of
+                        "Person 91%" tells you the camera worked; it does not
+                        tell you whether to get up. */}
+                    {event.personName && (
+                      <span className="badge badge-person">
+                        {event.personName}
+                        {event.personScore === undefined
+                          ? ''
+                          : ` ${Math.round(event.personScore * 100)}%`}
+                      </span>
+                    )}
                   </span>
                   <span className="event-sub">
                     {cameraName(event.cameraId)} · {relativeTime(event.startedAt)}
@@ -179,6 +190,17 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
               <dd>{(selected.topScore * 100).toFixed(1)}%</dd>
               <dt>Zones</dt>
               <dd>{selected.zones.length ? selected.zones.join(', ') : 'none'}</dd>
+              {selected.personName && (
+                <>
+                  <dt>Recognised</dt>
+                  <dd>
+                    {selected.personName}
+                    {selected.personScore === undefined
+                      ? ''
+                      : ` · ${(selected.personScore * 100).toFixed(0)}% match`}
+                  </dd>
+                </>
+              )}
               <dt>Event id</dt>
               <dd style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{selected.id}</dd>
             </dl>

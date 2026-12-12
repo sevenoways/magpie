@@ -44,6 +44,29 @@ export interface CameraStateEvent {
   at: number;
 }
 
+/** A face Magpie found on a detection event, named or not.
+ *
+ *  Recognition used to end at a log line. The name existed for the width of
+ *  one line of text and was then gone: the event store never learned it, the
+ *  bus never carried it, and so Home Assistant could say somebody was at the
+ *  door but never who — which is the half of the question worth answering.
+ *  This is how a recognition leaves the plugin. */
+export interface FaceSighting {
+  cameraId: string;
+  /** The detection event the face was cut from. */
+  eventId: string;
+  /** Set only when the match cleared the threshold. */
+  personId?: string;
+  name?: string;
+  /** How close the match was, 0..1. Absent when nobody matched.
+   *
+   *  Carried deliberately: a name at 0.47 and a name at 0.95 are not the same
+   *  claim, and a notification that hides the difference invites the reader to
+   *  trust both equally. */
+  similarity?: number;
+  at: number;
+}
+
 /** Everything the core can emit. Plugins and the web UI both subscribe to this
  *  single typed bus, so there is exactly one place to look when wiring a new
  *  integration. */
@@ -54,6 +77,10 @@ export interface MagpieEvents {
   'event.new': DetectionEvent;
   'event.update': DetectionEvent;
   'event.end': DetectionEvent;
+  'face.recognised': FaceSighting;
+  /** A face that matched nobody. The stranger at the door is usually the
+   *  notification that matters, so it is a first-class event, not an absence. */
+  'face.unknown': FaceSighting;
   'devices.changed': { count: number };
   'log': { level: 'debug' | 'info' | 'warn' | 'error'; scope: string; message: string; at: number };
 }
