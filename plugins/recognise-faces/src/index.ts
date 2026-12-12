@@ -526,6 +526,22 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         return;
       }
       from = 'the camera';
+
+      // The same frame, whole, to be the event's picture.
+      //
+      // It is the one the person was actually found in, which is typically
+      // several seconds before the camera got round to mentioning them. The
+      // core grabs a live still when an event arrives and that still is
+      // reliably too late — an empty driveway where somebody had just been.
+      // Having gone to the trouble of finding the right frame, it costs
+      // nothing to say which one it was.
+      this.host.emit('event.snapshot', {
+        eventId: event.id,
+        cameraId: event.cameraId,
+        jpeg: warm.jpeg,
+        at: warm.at,
+      });
+
       if (this.settings.debugCrops) {
         try {
           await this.keepDebugCrop(

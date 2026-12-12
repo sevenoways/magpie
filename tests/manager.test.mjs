@@ -15,6 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -50,7 +51,7 @@ async function running() {
     log: quiet,
   });
   await manager.startAll();
-  return { bus, store, manager };
+  return { bus, store, manager, dir };
 }
 
 test('an event a plugin puts on the bus is written down', async () => {
@@ -90,5 +91,25 @@ test('the end of an event does not create a second row', async () => {
   bus.emit('event.end', detection('e1', { state: 'end', endedAt: Date.now() }));
 
   assert.equal(store.queryEvents({}).length, 1);
+  await manager.stopAll();
+});
+
+test('a plugin with a better frame gets to be the picture', async () => {
+  const { bus, store, manager, dir } = await running();
+
+  bus.emit('event.new', detection('e1'));
+  bus.emit('event.snapshot', {
+    eventId: 'e1',
+    cameraId: 'cam1',
+    jpeg: Buffer.from('a frame with the person still in it'),
+    at: Date.now() - 5_200,
+  });
+  // The write is async; the emit only starts it.
+  await new Promise((done) => setTimeout(done, 50));
+
+  const [found] = store.queryEvents({});
+  const file = path.join(dir, 'snapshots', 'cam1', 'e1.jpg');
+  assert.equal(found?.snapshotPath, file);
+  assert.equal(readFileSync(file, 'utf8'), 'a frame with the person still in it');
   await manager.stopAll();
 });

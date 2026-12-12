@@ -7,6 +7,20 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.3.1
+
+### Fixed
+
+- The picture on an event is now the frame the person was found in, rather
+  than whatever was live when the event arrived. The camera's own AI reports
+  a person several seconds after seeing one, so the still taken on arrival
+  was reliably too late: the first one 2.3.0 saved showed an empty driveway,
+  timestamped two seconds after a walk that had already finished. The face
+  pass had meanwhile picked the correct frame — 5.2 seconds earlier — cropped
+  a face out of it and thrown the rest away. It now offers that frame to the
+  rest of Magpie, and it becomes the event's picture. A live still is still
+  taken for any event no plugin had a frame for.
+
 ## 2.3.0
 
 - Start keeping records again

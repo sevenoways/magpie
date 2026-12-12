@@ -44,6 +44,24 @@ export interface CameraStateEvent {
   at: number;
 }
 
+/** The picture an event should be remembered by.
+ *
+ *  Not the frame that happens to be live when the event arrives. The
+ *  camera's own AI reports a person several seconds after it saw one, so a
+ *  still grabbed on arrival is reliably a picture of an empty driveway —
+ *  shipped in 2.3.0, and a walk proved it within the hour. The face pass
+ *  has already chosen the right frame out of the ones it holds; this is how
+ *  that frame reaches the rest of Magpie instead of being cropped to a face
+ *  and thrown away. */
+export interface EventSnapshot {
+  eventId: string;
+  cameraId: string;
+  /** The whole frame, as JPEG. */
+  jpeg: Buffer;
+  /** When the frame was taken — usually before the event it belongs to. */
+  at: number;
+}
+
 /** A face Magpie found on a detection event, named or not.
  *
  *  Recognition used to end at a log line. The name existed for the width of
@@ -77,6 +95,8 @@ export interface MagpieEvents {
   'event.new': DetectionEvent;
   'event.update': DetectionEvent;
   'event.end': DetectionEvent;
+  /** A better picture for an event, from a plugin that had one. */
+  'event.snapshot': EventSnapshot;
   'face.recognised': FaceSighting;
   /** A face that matched nobody. The stranger at the door is usually the
    *  notification that matters, so it is a first-class event, not an absence. */

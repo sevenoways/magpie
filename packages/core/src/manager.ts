@@ -86,6 +86,14 @@ export class CameraManager {
       // without this every row in the Events tab would be blank.
       bus.on('event.new', (event) => void this.captureSnapshot(event.id, event.cameraId));
 
+      // A better picture than the one taken on arrival, from whichever
+      // plugin had one. It overwrites deliberately: the live grab above is
+      // a fallback for an event no plugin had a frame for, and where both
+      // exist the held frame is the one with the person in it.
+      bus.on('event.snapshot', ({ eventId, cameraId, jpeg }) => {
+        void this.saveSnapshot(eventId, cameraId, jpeg);
+      });
+
       bus.on('face.recognised', ({ eventId, name, similarity }) => {
         try {
           store.setPerson(eventId, name, similarity);
@@ -167,12 +175,22 @@ export class CameraManager {
     if (existsSync(file)) return;
 
     try {
-      const jpeg = await worker.takeSnapshot();
+      await this.saveSnapshot(eventId, cameraId, await worker.takeSnapshot());
+    } catch (err) {
+      log.debug(`no snapshot for ${eventId}: ${(err as Error).message}`);
+    }
+  }
+
+  /** Write a picture for an event and point the store at it. */
+  private async saveSnapshot(eventId: string, cameraId: string, jpeg: Buffer): Promise<void> {
+    const { config, store, log } = this.opts;
+    const file = path.join(config.dataDir, 'snapshots', cameraId, `${eventId}.jpg`);
+    try {
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, jpeg);
       store.setSnapshotPath(eventId, file);
     } catch (err) {
-      log.debug(`no snapshot for ${eventId}: ${(err as Error).message}`);
+      log.warn(`could not save the picture for ${eventId}: ${(err as Error).message}`);
     }
   }
 
