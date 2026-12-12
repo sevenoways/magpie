@@ -209,8 +209,20 @@ const DEFAULT_LOCATE_SCORE = 0.5;
  * Costs one run of the model each, on a detector that warms up in about
  * 200ms, and only for events that arrive without a box — so a few an hour,
  * not five a second. Cheap against the alternative of missing the walk.
+ *
+ * Six, which is every frame `WarmFrames` keeps, so this looks at all of them
+ * rather than a third. It was 3 for no considered reason, and one evening
+ * produced three person events in a row where the model found nobody above
+ * 0.5 in the frames it was shown. Whether those were frames with nobody in
+ * them or simply the wrong three of six is the question this answers: if the
+ * misses turn into hits, looking harder is worth paying for; if they stay
+ * misses, the problem is elsewhere and no number of frames will find it.
+ *
+ * The early exit at {@link LOCATE_ENOUGH} means a clear person still costs
+ * one run, so the extra frames are only spent on the events that were
+ * failing anyway.
  */
-const LOCATE_FRAMES = 3;
+const LOCATE_FRAMES = 6;
 /** Good enough to stop looking at further frames. */
 const LOCATE_ENOUGH = 0.7;
 

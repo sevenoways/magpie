@@ -7,6 +7,27 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.4.0
+
+### Changed
+
+- Magpie now looks through every held frame when an event arrives without a
+  box, rather than three of the six it keeps. One evening produced three
+  person events in a row where the model found nobody above the 0.5 floor in
+  the frames it was shown, and three of six is a third of the evidence
+  thrown away for no reason anyone wrote down. A clear person still costs a
+  single run of the model, because the search stops as soon as one scores
+  0.7, so the extra frames are only spent on the events that were failing
+  anyway.
+
+  This is deliberately a test rather than a fix. If those misses turn into
+  hits, looking harder at the frames is worth paying for and worth pushing
+  further. If they stay misses, the frames were never the problem and the
+  next place to look is the camera — a person at 6% of the frame width, or
+  a face the infrared has blown out, is not something more frames will
+  recover. Either answer is readable from the log: search it for `found no`
+  over the coming days.
+
 ## 2.3.3
 
 - Release 2.3.3
