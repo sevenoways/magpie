@@ -405,6 +405,114 @@ button:focus-visible {
   border: 1px solid var(--border);
 }
 
+/* A named person, kept to one line.
+ *
+ * These rows borrowed the event grid, which reserves 96px for a thumbnail.
+ * A person with no stored picture had their name squeezed into that column
+ * while Forget stretched across the rest, and five pictures at once turned
+ * a list of two people into a scroll. The list is read far more often than
+ * it is acted on, so the row is a single line, and the pictures — which are
+ * the whole point, being how a name gets checked — open on click. */
+.person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.person:last-of-type {
+  border-bottom: 0;
+}
+
+/* Everything except Forget opens the pictures. It is its own button rather
+ * than a click handler on the row, so that the row does not end up a button
+ * containing a button — which is invalid, and which browsers resolve by
+ * guessing. */
+.person-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 3px;
+  margin: -3px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.person-open:hover {
+  background: var(--bg-raised);
+}
+
+/* A picture where there is one, the initial where there is not. Someone
+ * named before Magpie kept photographs has no picture and never will. */
+.person-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-faint);
+}
+
+.person-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.person-name {
+  font-weight: 620;
+}
+
+.person-meta {
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.person-caret {
+  color: var(--text-faint);
+  font-size: 10px;
+  width: 10px;
+  flex-shrink: 0;
+}
+
+/* Opened from the row above, and indented past the avatar so it reads as
+ * belonging to it. */
+.person-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 16px 14px 58px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sunken);
+}
+
+.person-example {
+  width: 96px;
+  height: 96px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
 .event-title {
   display: flex;
   align-items: baseline;

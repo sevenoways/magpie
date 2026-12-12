@@ -7,6 +7,35 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.1.0
+
+### Added
+
+- The broker is found at every start, not just the first one. Magpie wrote
+  Home Assistant's MQTT credentials into `config.local.yaml` the first time it
+  ran and never touched the file again — sensible, since that file is where
+  camera passwords go and silently rewriting it would be worse. But it meant
+  that on any install which already had the file, a broker added to Home
+  Assistant afterwards was never noticed, and Magpie went on logging
+  `no broker configured` with a broker sitting right there. The credentials are
+  now also read from the Supervisor on each start and used only to fill that
+  gap: a `url` in your config files still wins, and nothing is written.
+
+### Changed
+
+- A known person is one line, and their pictures open when you click them.
+  Every example was drawn on every row, so two people filled the panel; worse,
+  the rows used the event grid, which reserves ninety-six pixels for a
+  thumbnail, so anyone with no stored picture had their name squeezed into that
+  column while **Forget** stretched across the rest. Rows are now a single line
+  with a small round avatar, and clicking one opens that person's examples at a
+  size you can actually judge.
+- The expanded view says when it is showing fewer pictures than examples.
+  Magpie keeps the four most recent photographs but matches on every example it
+  has, and "5 examples" beside four pictures invited the wrong conclusion.
+  Somebody named before Magpie kept photographs at all now gets a line saying
+  so, rather than a blank space.
+
 ## 2.0.0
 
 - Stop being an NVR

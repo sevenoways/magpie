@@ -129,11 +129,26 @@ polygon or a per-camera override.
 ## Home Assistant entities
 
 If the Mosquitto broker add-on is running, Magpie finds it through the
-Supervisor and writes its credentials into `config.local.yaml` on first start. You get a motion sensor and a detection sensor per camera by
-discovery, with no YAML in Home Assistant itself.
+Supervisor at every start. You get a motion sensor and a detection sensor per
+camera by discovery, with no YAML in Home Assistant itself.
 
-It writes that file only once. After that it is yours, so if you move brokers,
-edit it.
+On a fresh install it also writes those credentials into `config.local.yaml`,
+once, and after that the file is yours. If the file already existed — which it
+does as soon as you put a camera password in it — nothing is written to it, and
+the broker is read from the Supervisor each start instead. Either way a broker
+you install later is picked up on the next restart.
+
+To use a broker that is not an add-on, put it in `config.local.yaml`:
+
+```yaml
+plugins:
+  mqtt-ha:
+    url: mqtt://192.168.1.10:1883
+    username: magpie
+    password: ...
+```
+
+A `url` set there always wins over the one the Supervisor offers.
 
 ## Updates
 

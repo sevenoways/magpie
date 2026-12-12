@@ -156,6 +156,30 @@ async function main(): Promise<void> {
     config.detect.enabled = ownDetection === 'true';
   }
 
+  // The broker, from Home Assistant's own MQTT service.
+  //
+  // Recognising a face and telling nobody is half a feature, and this is the
+  // half that reaches the house. run.sh exports these whenever the Supervisor
+  // has a broker; they are read here rather than written into a config file
+  // because config.local.yaml is written once and then belongs to the user,
+  // so a broker installed after the first start would otherwise never be
+  // picked up. Only a gap is filled: a url set in the config files wins, and
+  // credentials are not merged into a connection the user configured.
+  const mqttUrl = process.env.MAGPIE_MQTT_URL;
+  if (mqttUrl) {
+    const current = (config.plugins['mqtt-ha'] ?? {}) as Record<string, unknown>;
+    if (!current.url) {
+      const username = process.env.MAGPIE_MQTT_USERNAME;
+      const password = process.env.MAGPIE_MQTT_PASSWORD;
+      config.plugins['mqtt-ha'] = {
+        ...current,
+        url: mqttUrl,
+        ...(username ? { username } : {}),
+        ...(password ? { password } : {}),
+      };
+    }
+  }
+
   // Debug crops, for the same reason again: it is a switch you want while
   // something is wrong, and config.yaml is not reachable on a supervised
   // install. Off unless explicitly on, so it cannot be left filling a disk

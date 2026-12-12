@@ -47,6 +47,23 @@ else
   bashio::log.info "No MQTT service configured; Magpie will run without the Home Assistant bridge."
 fi
 
+# The same broker, exported every start rather than written once.
+#
+# The block above writes config.local.yaml only when that file is absent,
+# and on any install with a camera password in it the file is already
+# there — so a broker added to Home Assistant afterwards would never be
+# noticed, and this one was. These are read fresh each start instead.
+# Magpie uses them only to fill a gap: anything set in the config files
+# still wins.
+if bashio::services.available "mqtt" >/dev/null 2>&1; then
+  MAGPIE_MQTT_URL="mqtt://$(bashio::services 'mqtt' 'host'):$(bashio::services 'mqtt' 'port')"
+  export MAGPIE_MQTT_URL
+  MAGPIE_MQTT_USERNAME="$(bashio::services 'mqtt' 'username')"
+  export MAGPIE_MQTT_USERNAME
+  MAGPIE_MQTT_PASSWORD="$(bashio::services 'mqtt' 'password')"
+  export MAGPIE_MQTT_PASSWORD
+fi
+
 # Ingress talks to a fixed port, so this wins over whatever the YAML says.
 # Letting a config edit break the panel would be a nasty way to learn that.
 export MAGPIE_PORT=8099

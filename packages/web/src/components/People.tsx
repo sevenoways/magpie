@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api, apiUrl, relativeTime, type PeopleState } from '../api';
 
 /**
@@ -23,6 +23,13 @@ export function People(): JSX.Element {
    * always there; the screen just never showed them.
    */
   const [open, setOpen] = useState<string>();
+  /**
+   * Which named person has their pictures open.
+   *
+   * Showing every picture on every row turned a list of two people into a
+   * scroll, and the pictures are only wanted when a name is being checked.
+   */
+  const [openPerson, setOpenPerson] = useState<string>();
 
   const reload = useCallback(async () => {
     try {
@@ -307,46 +314,90 @@ export function People(): JSX.Element {
           <div className="empty">Nobody yet. Name a face above and they appear here.</div>
         ) : (
           <div className="events">
-            {state.people.map((person) => (
-              <div key={person.id} className="event" style={{ alignItems: 'center' }}>
-                {/*
-                  The faces beside the name, because a list of names alone
-                  cannot be checked. Two pictures of a neighbour filed under
-                  your own name look exactly like a working setup until
-                  somebody is greeted by the wrong one.
-                */}
-                {person.photos > 0 && (
-                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                    {Array.from({ length: person.photos }, (_, n) => (
-                      <img
-                        key={n}
-                        src={apiUrl(
-                          `/api/plugins/recognise-faces/face?personId=${person.id}&n=${n}`,
-                        )}
-                        alt={`${person.name}, example ${n + 1}`}
-                        width={48}
-                        height={48}
-                        style={{ borderRadius: 6, objectFit: 'cover', background: '#0002' }}
-                      />
-                    ))}
+            {state.people.map((person) => {
+              const open = openPerson === person.id;
+              return (
+                <Fragment key={person.id}>
+                  <div className="person">
+                    <button
+                      type="button"
+                      className="person-open"
+                      aria-expanded={open}
+                      onClick={() => setOpenPerson(open ? undefined : person.id)}
+                    >
+                      {person.photos > 0 ? (
+                        <img
+                          className="person-avatar"
+                          src={apiUrl(
+                            `/api/plugins/recognise-faces/face?personId=${person.id}&n=0`,
+                          )}
+                          alt=""
+                          width={32}
+                          height={32}
+                        />
+                      ) : (
+                        <span className="person-avatar" aria-hidden="true">
+                          {person.name.trim().slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      <span className="person-line">
+                        <span className="person-name">{person.name}</span>
+                        <span className="person-meta">
+                          {person.examples} example{person.examples === 1 ? '' : 's'} \u00b7 known
+                          since {relativeTime(person.createdAt)}
+                        </span>
+                        <span className="person-caret">{open ? '\u25be' : '\u25b8'}</span>
+                      </span>
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => void forget({ personId: person.id })}
+                      disabled={busy !== undefined}
+                    >
+                      {busy === person.id ? 'Forgetting\u2026' : 'Forget'}
+                    </button>
                   </div>
-                )}
-                <div style={{ flex: 1 }}>
-                  <div className="event-title">{person.name}</div>
-                  <div className="event-sub">
-                    {person.examples} example{person.examples === 1 ? '' : 's'} · known since{' '}
-                    {relativeTime(person.createdAt)}
-                  </div>
-                </div>
-                <button
-                  className="btn"
-                  onClick={() => void forget({ personId: person.id })}
-                  disabled={busy !== undefined}
-                >
-                  {busy === person.id ? 'Forgetting…' : 'Forget'}
-                </button>
-              </div>
-            ))}
+                  {/*
+                    The pictures, on request. A list of names alone cannot be
+                    checked: two pictures of a neighbour filed under your own
+                    name look exactly like a working setup until somebody is
+                    greeted by the wrong one.
+                  */}
+                  {open && (
+                    <div className="person-examples">
+                      {person.photos === 0 ? (
+                        <span className="hint">
+                          No pictures of {person.name} are kept. One is saved each time a face
+                          is named, so somebody named before Magpie started keeping them has
+                          none. The numbers it matches on are unaffected.
+                        </span>
+                      ) : (
+                        <>
+                          {Array.from({ length: person.photos }, (_, n) => (
+                            <img
+                              key={n}
+                              className="person-example"
+                              src={apiUrl(
+                                `/api/plugins/recognise-faces/face?personId=${person.id}&n=${n}`,
+                              )}
+                              alt={`${person.name}, example ${n + 1}`}
+                              width={96}
+                              height={96}
+                            />
+                          ))}
+                          {person.photos < person.examples && (
+                            <span className="hint">
+                              {person.photos} of {person.examples}. Magpie keeps the four most
+                              recent pictures; it matches on all {person.examples}.
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </Fragment>
+              );
+            })}
           </div>
         )}
 
