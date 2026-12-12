@@ -1,9 +1,26 @@
 name: CI
 
+# Same two inert paths as the add-on build, for the same reason: a push that
+# only moves prose cannot break a test. Written out twice because GitHub's
+# workflow parser does not expand YAML anchors — keep the two lists, and
+# addon.yml's, in step by hand. If one grows and another does not, a change
+# ships in an image nobody ran the tests against.
+#
+# One trap, noted because it bites later rather than now: `main` has no branch
+# protection and this repository has never had a pull request. If a required
+# status check is ever added, a docs-only PR will skip this workflow and wait
+# forever for a check that never reports. Drop paths-ignore from the
+# `pull_request` trigger on the day that protection goes on.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
 
 jobs:
