@@ -506,6 +506,32 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         warm = found.frame;
       }
     }
+    // The frame, whole, to be the event's picture.
+    //
+    // It is typically several seconds before the camera got round to
+    // mentioning anybody. The core grabs a live still when an event arrives
+    // and that still is reliably too late — an empty driveway where somebody
+    // had just been.
+    //
+    // This sits above the box check on purpose. 2.3.1 put it below, inside
+    // the crop, so an event whose person could not be placed emitted
+    // nothing and fell back to the late live grab: three events in one
+    // evening came out as pictures of nobody. Whether the model found a
+    // person in the frame has no bearing on whether the frame is a better
+    // picture than one taken five seconds afterwards. It always is.
+    //
+    // Where a person was placed, `warm` is already the frame they were
+    // placed in rather than whichever was nearest the clock, so preferring
+    // the located frame costs nothing and happens by itself.
+    if (warm) {
+      this.host.emit('event.snapshot', {
+        eventId: event.id,
+        cameraId: event.cameraId,
+        jpeg: warm.jpeg,
+        at: warm.at,
+      });
+    }
+
     if (!box) {
       // Said out loud, because this is the one way a person event can go
       // past without a single line about it. One walk produced five events
@@ -526,21 +552,6 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         return;
       }
       from = 'the camera';
-
-      // The same frame, whole, to be the event's picture.
-      //
-      // It is the one the person was actually found in, which is typically
-      // several seconds before the camera got round to mentioning them. The
-      // core grabs a live still when an event arrives and that still is
-      // reliably too late — an empty driveway where somebody had just been.
-      // Having gone to the trouble of finding the right frame, it costs
-      // nothing to say which one it was.
-      this.host.emit('event.snapshot', {
-        eventId: event.id,
-        cameraId: event.cameraId,
-        jpeg: warm.jpeg,
-        at: warm.at,
-      });
 
       if (this.settings.debugCrops) {
         try {

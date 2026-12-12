@@ -32,6 +32,7 @@ import {
   pickFullStream,
   squareHeadFilter,
 } from '../plugins/recognise-faces/dist/frames.js';
+import createFacePlugin from '../plugins/recognise-faces/dist/index.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -449,5 +450,81 @@ test('the head band is the top share of the body box, centred on it', () => {
   assert.ok(
     Math.abs(head.x + head.width / 2 - (body.x + body.width / 2)) < 1e-9,
     'off centre',
+  );
+});
+
+/**
+ * The held frame is the event's picture whether or not anyone was placed in it.
+ *
+ * 2.3.1 emitted it from inside the crop, below the check for a box. So an
+ * event whose person the model could not place emitted nothing, and the core
+ * fell back to the live still it grabs on arrival — which, because the
+ * camera's AI reports several seconds late, is reliably a picture of an empty
+ * driveway. Three events in one evening came out that way, all of somebody
+ * who had already walked out of shot.
+ *
+ * Finding a person in the frame and the frame being the better picture are
+ * two different questions. A frame from five seconds before the event always
+ * beats one from after it, placed or not.
+ */
+test('a frame nobody could be placed in is still the picture', async () => {
+  const plugin = createFacePlugin();
+  const emitted = [];
+  const held = { at: 1_000_000 - 4_500, jpeg: Buffer.from('the frame with them in it') };
+
+  plugin.host = {
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    config: { ffmpegPath: 'ffmpeg' },
+    emit: (name, payload) => emitted.push({ name, payload }),
+    getDevice: (id) =>
+      id === 'cam1'
+        ? { getStreams: async () => [{ name: 'main', url: 'rtsp://cam/main', record: true }] }
+        : { detect: async () => [] },
+  };
+  // No candidates, so the locate pass has nothing to look at and finds no
+  // box. That is exactly the case being tested, and it keeps ffmpeg and the
+  // model out of it.
+  plugin.warm = { nearest: () => held, nearestMany: () => [] };
+
+  await plugin.examineLive({
+    id: 'e1',
+    cameraId: 'cam1',
+    label: 'person',
+    startedAt: 1_000_000,
+  });
+
+  const snapshot = emitted.find((e) => e.name === 'event.snapshot');
+  assert.ok(snapshot, 'the held frame was not offered as the picture');
+  assert.equal(snapshot.payload.eventId, 'e1');
+  assert.equal(snapshot.payload.at, held.at);
+  assert.equal(snapshot.payload.jpeg.toString(), 'the frame with them in it');
+});
+
+test('an event with no held frame at all offers no picture', async () => {
+  const plugin = createFacePlugin();
+  const emitted = [];
+
+  plugin.host = {
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    config: { ffmpegPath: 'ffmpeg' },
+    emit: (name, payload) => emitted.push({ name, payload }),
+    getDevice: (id) =>
+      id === 'cam1'
+        ? { getStreams: async () => [{ name: 'main', url: 'rtsp://cam/main', record: true }] }
+        : { detect: async () => [] },
+  };
+  plugin.warm = { nearest: () => undefined, nearestMany: () => [] };
+
+  await plugin.examineLive({
+    id: 'e2',
+    cameraId: 'cam1',
+    label: 'person',
+    startedAt: 1_000_000,
+  });
+
+  assert.equal(
+    emitted.filter((e) => e.name === 'event.snapshot').length,
+    0,
+    'something was offered as a picture when there was no frame to offer',
   );
 });

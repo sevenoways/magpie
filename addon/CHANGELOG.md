@@ -7,6 +7,22 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.3.2
+
+### Fixed
+
+- An event whose person could not be placed in any held frame now still gets
+  a held frame as its picture, instead of falling back to the live still.
+  2.3.1 offered the frame from inside the crop, below the check for a box, so
+  the only events that got a good picture were the ones the model had already
+  found somebody in. Three events on one evening walk came out as pictures of
+  an empty driveway for exactly that reason, each logged `found no person
+  above 0.5` moments beforehand. Whether a person can be placed in a frame
+  and whether that frame is the better picture are separate questions: a
+  frame from several seconds before the event beats one taken after it either
+  way. Where a person *is* placed, the frame they were placed in is still the
+  one preferred.
+
 ## 2.3.1
 
 - Keep the frame with the person in it
