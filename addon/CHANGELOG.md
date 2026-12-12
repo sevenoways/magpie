@@ -9,19 +9,11 @@ at the time.
 
 ## 2.3.3
 
-### Changed
-
-- The log now says where each event's picture came from: the held frame and
-  how far before the event it was taken, or the live still grabbed on
-  arrival. Two releases running shipped with that path broken and neither
-  was visible from outside Magpie — the Events tab showed a picture either
-  way, and telling the two apart meant opening the image and reading the
-  clock the camera burns into the corner. Which meant someone had to walk
-  past the door and then be asked whether they were in the result. Any
-  event, from whoever happens to pass, now checks the path instead.
+- Release 2.3.3
 
 ## 2.3.2
 
+- Say where the picture came from
 - A picture even when nobody could be placed
 
 ## 2.3.1
