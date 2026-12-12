@@ -16,7 +16,7 @@ import {
   jpegSize,
   letterbox,
   unletterbox,
-} from '../plugins/detect-reolink/dist/locate.js';
+} from '../plugins/recognise-faces/dist/locate.js';
 
 test('a mapping becomes links, with the label read off the entity', () => {
   const { links, problems } = parseSensorLinks(

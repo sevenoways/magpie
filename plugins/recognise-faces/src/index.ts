@@ -3,8 +3,10 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
+  BoundingBox,
   DetectionEvent,
   MagpiePlugin,
+  ObjectDetector,
   PluginHost,
   StreamSpec,
   VideoCamera,
@@ -24,6 +26,14 @@ import {
   type Box,
   type Crop,
 } from './frames.js';
+import {
+  bestFor,
+  jpegSize,
+  toRgb,
+  unletterbox,
+  LOCATE_WIDTH,
+  LOCATE_HEIGHT,
+} from './locate.js';
 import { WarmFrames } from './warm.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
@@ -52,6 +62,10 @@ import {
 
 interface FaceSettings {
   enabled?: boolean;
+  /** Which device to ask where things are, for events that carry no box. */
+  detectorId?: string;
+  /** Lowest confidence to accept when placing such an event in the frame. */
+  locateMinScore?: number;
   /** How alike two faces must be to count as the same person. */
   threshold?: number;
   /**
@@ -174,6 +188,17 @@ export const DEFAULT_MIN_SCORE = 0.8;
  * deleted, not merely forgotten.
  */
 const PERSON_PHOTOS_KEPT = 4;
+
+/** Which device to ask where things are, when the event does not say. */
+const DEFAULT_DETECTOR = 'detector-onnx';
+/**
+ * Lowest detector confidence to accept as the thing the camera reported.
+ *
+ * Lenient on purpose: the camera has already decided that a person is
+ * there, so this is only being asked where, not whether. Refusing a
+ * genuine person at 0.45 would throw away an event the camera is sure of.
+ */
+const DEFAULT_LOCATE_SCORE = 0.3;
 
 /**
  * How many debug crops to keep.
@@ -349,16 +374,48 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * substream is a hundred here, which is the difference between a detector
    * that finds nothing and one that works.
    */
+  /**
+   * Find the thing the camera saw, on a frame we already hold.
+   *
+   * Only for events that arrive without a box, which in practice means
+   * events from the camera's own AI. The detector is a device like any
+   * other, so this asks the host for it rather than depending on which
+   * detector plugin happens to be installed.
+   */
+  private async locate(event: FaceEvent, jpeg: Buffer): Promise<BoundingBox | undefined> {
+    const host = this.host;
+    if (!host) return undefined;
+
+    const detectorId = this.settings.detectorId ?? DEFAULT_DETECTOR;
+    const detector = host.getDevice<ObjectDetector>(detectorId);
+    if (!detector?.detect) throw new Error(`no detector called ${detectorId}`);
+
+    const size = jpegSize(jpeg);
+    if (!size) throw new Error('the held frame was not a readable JPEG');
+
+    // An event with no label at all is not something the detector can be
+    // asked about; person is both the overwhelming case and the only one
+    // the face path has any use for.
+    const label = event.label ?? 'person';
+    const rgb = await toRgb({ ffmpegPath: host.config.ffmpegPath, jpeg });
+    const results = await detector.detect({
+      rgb,
+      width: LOCATE_WIDTH,
+      height: LOCATE_HEIGHT,
+      labels: [label],
+    });
+
+    const best = bestFor(results, label, this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE);
+    if (!best) return undefined;
+    const box = unletterbox(best.box, size.width, size.height);
+    host.log.debug(
+      `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%`,
+    );
+    return box;
+  }
+
   private async examineLive(event: FaceEvent): Promise<void> {
     if (!this.host) return;
-    if (!event.box) {
-      // Said out loud, because this is the one way a person event can go
-      // past without a single line about it. One walk produced five events
-      // and only one live frame, and silence here is why that took a round
-      // trip to notice.
-      this.host.log.debug(`no box on ${event.id}, so there is nowhere to crop`);
-      return;
-    }
 
     const camera = this.host.getDevice<VideoCamera>(event.cameraId);
     if (!camera?.getStreams) {
@@ -375,7 +432,6 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
     if (!stream) return;
 
-    const head = headBox(event.box);
 
     // A frame already in hand, from as near the detection as one was kept.
     //
@@ -386,6 +442,34 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // not the way it is normally done.
     const warm = this.warm?.nearest(event.cameraId, event.startedAt);
     const ffmpegPath = this.host.config.ffmpegPath;
+
+    // Where in the frame to look.
+    //
+    // Events from Magpie's own detector carry a box. Events from the
+    // camera's own AI do not: Reolink says that a person is there and when,
+    // but not where. So the box is worked out here instead, on the held
+    // frame, which is both current and full resolution — a better picture to
+    // search than the sub stream, and it costs one run of the model per
+    // event rather than five a second for ever.
+    let box = event.box;
+    if (!box && warm) {
+      box = await this.locate(event, warm.jpeg).catch((err: Error) => {
+        this.host?.log.debug(
+          `could not place the ${event.label ?? 'person'} on ${event.cameraId}: ${err.message}`,
+        );
+        return undefined;
+      });
+    }
+    if (!box) {
+      // Said out loud, because this is the one way a person event can go
+      // past without a single line about it. One walk produced five events
+      // and only one live frame, and silence here is why that took a round
+      // trip to notice.
+      this.host.log.debug(`no box on ${event.id}, so there is nowhere to crop`);
+      return;
+    }
+
+    const head = headBox(box);
     let image: Crop;
     let from: string;
     if (warm) {
@@ -456,7 +540,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     this.host.log.debug(
       `live frame for ${event.id}: source ${image.source ?? 'unknown'}, ` +
         `stream ${describeStream(stream)}, ${when}, ` +
-        `person ${describeBox(event.box)}, head ${describeBox(head)}`,
+        `person ${describeBox(box)}, head ${describeBox(head)}`,
     );
 
     await this.consider(event, image, MIN_FACE_FRACTION, from);

@@ -1,6 +1,6 @@
 {
   "name": "magpie",
-  "version": "1.25.0",
+  "version": "1.26.0",
   "private": true,
   "description": "Local-first NVR and camera integration platform: motion-gated AI detection with a plugin core.",
   "license": "MIT",

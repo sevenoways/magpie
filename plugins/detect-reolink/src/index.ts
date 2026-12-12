@@ -1,16 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  BoundingBox,
-  DetectionEvent,
-  ObjectDetector,
-  MagpiePlugin,
-  PluginHost,
-  Snapshot,
-} from '@magpie/sdk';
+import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 
 import { HaConnection } from './connection.js';
 import { entityIds, parseSensorLinks, type SensorLink } from './sensors.js';
-import { bestFor, jpegSize, toRgb, unletterbox, LOCATE_WIDTH, LOCATE_HEIGHT } from './locate.js';
 
 /**
  * Detections from the camera, by way of Home Assistant.
@@ -35,28 +27,23 @@ import { bestFor, jpegSize, toRgb, unletterbox, LOCATE_WIDTH, LOCATE_HEIGHT } fr
  * camera itself, which Home Assistant already receives and publishes. So
  * this plugin stops asking the sub stream and listens to the camera instead.
  *
- * What is left for Magpie is the part the camera will not tell you: *where*
- * in the frame, which the face path needs in order to crop a head and
- * enlarge it. So the detector still runs — once, on a current frame, when
- * something has actually happened, instead of five times a second against a
- * stream that is minutes stale.
+ * What the camera will not tell you is *where* in the frame, which the face
+ * path needs in order to crop a head and enlarge it. That is worked out
+ * there rather than here, on the full-resolution frame it already holds for
+ * exactly this moment — so the detector runs once, on a current picture,
+ * when something has actually happened, instead of five times a second
+ * against a stream that is minutes stale.
  */
 
 interface Settings {
   enabled?: boolean;
   /** `cameraId=binary_sensor.x` pairs. See sensors.ts. */
   sensors?: string;
-  /** Which device to ask where things are. */
-  detectorId?: string;
-  /** Lowest detector confidence to accept as the thing the camera saw. */
-  minScore?: number;
   /** Override only for testing against a Home Assistant outside the add-on. */
   url?: string;
   token?: string;
 }
 
-const DEFAULT_DETECTOR = 'detector-onnx';
-const DEFAULT_MIN_SCORE = 0.4;
 /**
  * How long after the camera fires we are still willing to look.
  *
@@ -149,37 +136,29 @@ export class DetectReolinkPlugin implements MagpiePlugin {
 
     const age = Date.now() - at;
     if (age > STALE_MS) {
-      host.log.debug(`${link.cameraId} ${link.label} was ${Math.round(age / 1000)}s ago, too late to look`);
+      host.log.debug(
+        `${link.cameraId} ${link.label} was ${Math.round(age / 1000)}s ago, too late to look`,
+      );
       return;
     }
 
-    const box = await this.locate(link).catch((err: Error) => {
-      host.log.debug(`could not place the ${link.label} on ${link.cameraId}: ${err.message}`);
-      return undefined;
-    });
-
-    // An event with no box is still worth having: it is a true statement that
-    // the camera saw somebody, and notifications and the timeline want it.
-    // Only the face path needs the box, and it copes with its absence by
-    // doing nothing, which is what it would have done anyway.
+    // No box, deliberately: the camera does not provide one, and guessing
+    // from a stale stream is the mistake this replaces. Whoever needs a box
+    // works it out from a frame of its own.
     const event: DetectionEvent = {
       id: randomUUID(),
       cameraId: link.cameraId,
       state: 'new',
       startedAt: at,
       label: link.label,
-      topScore: box?.score ?? 1,
-      ...(box ? { box: box.box } : {}),
+      topScore: 1,
       zones: [],
       hasClip: false,
       hasSnapshot: false,
     };
 
     this.open.set(link.entityId, event);
-    host.log.info(
-      `the camera saw a ${link.label} on ${link.cameraId}` +
-        (box ? `, placed at ${describe(box.box)}` : ', but could not place it in the frame'),
-    );
+    host.log.info(`the camera saw a ${link.label} on ${link.cameraId}`);
     host.emit('event.new', event);
   }
 
@@ -190,42 +169,6 @@ export class DetectReolinkPlugin implements MagpiePlugin {
     this.open.delete(link.entityId);
     this.host?.emit('event.end', { ...event, state: 'end', endedAt: at });
   }
-
-  /** Ask the detector where in a current frame the thing is. */
-  private async locate(
-    link: SensorLink,
-  ): Promise<{ box: BoundingBox; score: number } | undefined> {
-    const host = this.host;
-    if (!host) return undefined;
-
-    const camera = host.getDevice<Snapshot>(link.cameraId);
-    if (!camera?.takeSnapshot) throw new Error('the camera takes no snapshots');
-
-    const detectorId = this.settings.detectorId ?? DEFAULT_DETECTOR;
-    const detector = host.getDevice<ObjectDetector>(detectorId);
-    if (!detector) throw new Error(`no detector called ${detectorId}`);
-
-    const jpeg = await camera.takeSnapshot();
-    const size = jpegSize(jpeg);
-    if (!size) throw new Error('the snapshot was not a readable JPEG');
-
-    const rgb = await toRgb({ ffmpegPath: host.config.ffmpegPath, jpeg });
-    const results = await detector.detect({
-      rgb,
-      width: LOCATE_WIDTH,
-      height: LOCATE_HEIGHT,
-      labels: [link.label],
-    });
-
-    const best = bestFor(results, link.label, this.settings.minScore ?? DEFAULT_MIN_SCORE);
-    if (!best) return undefined;
-    return { box: unletterbox(best.box, size.width, size.height), score: best.score };
-  }
-}
-
-function describe(box: { x: number; y: number; width: number; height: number }): string {
-  const pct = (value: number): string => `${Math.round(value * 100)}%`;
-  return `${pct(box.width)}x${pct(box.height)} at ${pct(box.x)},${pct(box.y)}`;
 }
 
 /**
