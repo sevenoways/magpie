@@ -216,3 +216,19 @@ test('something that is not a JPEG reports nothing', () => {
   assert.equal(jpegSize(Buffer.from('not a jpeg')), undefined);
   assert.equal(jpegSize(Buffer.alloc(0)), undefined);
 });
+
+test('a pong is traffic, not something to act on', () => {
+  // The silence watchdog only means anything if something answers. A pong
+  // must be ignored by the state machine but still count as a message.
+  assert.deepEqual(step({ id: 7, type: 'pong' }, opts), { ignore: true });
+});
+
+test('a result for a ping id is not mistaken for the subscription', () => {
+  // Ping ids start at 2 for exactly this reason: a failed result carrying
+  // id 1 means the subscription was refused, and nothing else should be
+  // able to report that.
+  assert.deepEqual(
+    step({ id: 9, type: 'result', success: false, error: { message: 'no' } }, opts),
+    { ignore: true },
+  );
+});

@@ -11,7 +11,18 @@ import { step, type Fired } from './protocol.js';
 
 const RETRY_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
-/** Home Assistant pings; if nothing arrives at all, the socket is wedged. */
+/**
+ * How often to ask Home Assistant whether it is still there.
+ *
+ * It does not volunteer anything. A subscription to two door sensors is
+ * silent all night, so the first version of this treated every quiet
+ * stretch as a dead socket and reconnected every two minutes — each one a
+ * window in which a person could walk past unseen. Asking is the fix: a
+ * ping draws a pong, the pong is traffic, and traffic is the only honest
+ * evidence that the connection is alive.
+ */
+const PING_MS = 30_000;
+/** Long enough for several pings to have gone unanswered. */
 const SILENCE_MS = 120_000;
 
 export interface ConnectionOptions {
@@ -28,6 +39,9 @@ export class HaConnection {
   private retryMs = RETRY_MS;
   private timer?: NodeJS.Timeout;
   private watchdog?: NodeJS.Timeout;
+  private pinger?: NodeJS.Timeout;
+  /** Ping ids, kept clear of the subscription's. */
+  private nextId = 2;
   private stopped = false;
 
   constructor(private readonly opts: ConnectionOptions) {}
@@ -63,6 +77,7 @@ export class HaConnection {
 
     socket.addEventListener('close', () => {
       if (this.socket === socket) this.socket = undefined;
+      this.stopPinging();
       this.retry('the connection closed');
     });
   }
@@ -78,6 +93,7 @@ export class HaConnection {
       // Only now is the backoff genuinely earned: a socket that opens and is
       // then refused should not be treated as a healthy connection.
       this.retryMs = RETRY_MS;
+      this.ping();
       this.opts.onReady();
       return;
     }
@@ -87,6 +103,22 @@ export class HaConnection {
       return;
     }
     if ('fired' in outcome) this.opts.onFired(outcome.fired);
+  }
+
+  /** Keep traffic flowing, so that silence means something. */
+  private ping(): void {
+    this.stopPinging();
+    if (this.stopped) return;
+    this.pinger = setInterval(() => {
+      if (this.socket?.readyState !== 1) return;
+      this.socket.send(JSON.stringify({ id: this.nextId++, type: 'ping' }));
+    }, PING_MS);
+    this.pinger.unref?.();
+  }
+
+  private stopPinging(): void {
+    if (this.pinger) clearInterval(this.pinger);
+    this.pinger = undefined;
   }
 
   /** Reconnect if the socket goes quiet without closing. */
@@ -115,6 +147,7 @@ export class HaConnection {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.watchdog) clearTimeout(this.watchdog);
+    this.stopPinging();
     this.timer = undefined;
     this.watchdog = undefined;
     const socket = this.socket;
