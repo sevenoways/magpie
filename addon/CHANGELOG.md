@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 1.23.0
+
+- Take detections from the camera, not from the sub stream
+
 ## 1.22.0
 
 - Add a switch for the held-open camera connections
