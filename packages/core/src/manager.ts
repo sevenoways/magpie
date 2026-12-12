@@ -90,8 +90,18 @@ export class CameraManager {
       // plugin had one. It overwrites deliberately: the live grab above is
       // a fallback for an event no plugin had a frame for, and where both
       // exist the held frame is the one with the person in it.
-      bus.on('event.snapshot', ({ eventId, cameraId, jpeg }) => {
-        void this.saveSnapshot(eventId, cameraId, jpeg);
+      bus.on('event.snapshot', ({ eventId, cameraId, jpeg, at }) => {
+        // How far before the event the frame was taken, which is the whole
+        // point of preferring it. Said in the log so that whether this path
+        // is working can be read rather than guessed at from the picture.
+        const started = store.getEvent(eventId)?.startedAt;
+        const gap =
+          started === undefined ? undefined : Math.round((at - started) / 100) / 10;
+        const from =
+          gap === undefined
+            ? 'a held frame'
+            : `the held frame ${gap >= 0 ? '+' : ''}${gap}s from the event`;
+        void this.saveSnapshot(eventId, cameraId, jpeg, from);
       });
 
       bus.on('face.recognised', ({ eventId, name, similarity }) => {
@@ -175,20 +185,41 @@ export class CameraManager {
     if (existsSync(file)) return;
 
     try {
-      await this.saveSnapshot(eventId, cameraId, await worker.takeSnapshot());
+      await this.saveSnapshot(
+        eventId,
+        cameraId,
+        await worker.takeSnapshot(),
+        'a live grab, taken on arrival',
+      );
     } catch (err) {
       log.debug(`no snapshot for ${eventId}: ${(err as Error).message}`);
     }
   }
 
-  /** Write a picture for an event and point the store at it. */
-  private async saveSnapshot(eventId: string, cameraId: string, jpeg: Buffer): Promise<void> {
+  /** Write a picture for an event and point the store at it.
+   *
+   *  `from` says where the picture came from, and is logged. Two releases in
+   *  a row shipped with this path quietly broken — once saving the wrong
+   *  moment, once saving it only for events a person could be placed in —
+   *  and neither was visible from outside: the Events tab showed a picture
+   *  either way, and telling them apart meant opening the image and reading
+   *  the clock burnt into the corner. Which in practice meant somebody had
+   *  to walk past the door and then be asked whether they were in the
+   *  result. Saying it here costs a line and makes every event, from
+   *  whoever happens to pass, check the path for us. */
+  private async saveSnapshot(
+    eventId: string,
+    cameraId: string,
+    jpeg: Buffer,
+    from: string,
+  ): Promise<void> {
     const { config, store, log } = this.opts;
     const file = path.join(config.dataDir, 'snapshots', cameraId, `${eventId}.jpg`);
     try {
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, jpeg);
       store.setSnapshotPath(eventId, file);
+      log.info(`the picture for ${eventId} is ${from}`);
     } catch (err) {
       log.warn(`could not save the picture for ${eventId}: ${(err as Error).message}`);
     }

@@ -42,16 +42,18 @@ async function running() {
   const dir = await mkdtemp(path.join(tmpdir(), 'magpie-manager-'));
   const bus = new EventBus();
   const store = new EventStore(dir, quiet);
+  const said = [];
+  const log = { ...quiet, info: (line) => said.push(line) };
   const manager = new CameraManager({
     config: { ...DEFAULT_CONFIG, dataDir: dir, cameras: [] },
     configFile: path.join(dir, 'config.yaml'),
     bus,
     store,
     plugins: {},
-    log: quiet,
+    log,
   });
   await manager.startAll();
-  return { bus, store, manager, dir };
+  return { bus, store, manager, dir, said };
 }
 
 test('an event a plugin puts on the bus is written down', async () => {
@@ -111,5 +113,39 @@ test('a plugin with a better frame gets to be the picture', async () => {
   const file = path.join(dir, 'snapshots', 'cam1', 'e1.jpg');
   assert.equal(found?.snapshotPath, file);
   assert.equal(readFileSync(file, 'utf8'), 'a frame with the person still in it');
+  await manager.stopAll();
+});
+
+/**
+ * Where the picture came from is said out loud.
+ *
+ * 2.3.0 saved the wrong moment and 2.3.1 saved the right one only for events
+ * a person could be placed in. Neither was visible from outside Magpie: the
+ * Events tab showed a picture either way, and telling a held frame from a
+ * live grab taken five seconds too late meant opening the image and reading
+ * the clock the camera burns into the corner. Which in practice meant
+ * someone had to walk past the door and then be asked whether they were in
+ * the result. Twice in one evening.
+ *
+ * With the source in the log, any event at all checks the path, whoever
+ * happens to walk past.
+ */
+test('the log says the picture is a held frame, and how early', async () => {
+  const { bus, manager, said } = await running();
+
+  const startedAt = Date.now();
+  bus.emit('event.new', detection('e1', { startedAt }));
+  bus.emit('event.snapshot', {
+    eventId: 'e1',
+    cameraId: 'cam1',
+    jpeg: Buffer.from('a frame with the person still in it'),
+    at: startedAt - 4_500,
+  });
+  await new Promise((done) => setTimeout(done, 50));
+
+  assert.ok(
+    said.includes('the picture for e1 is the held frame -4.5s from the event'),
+    `nothing said where the picture came from: ${JSON.stringify(said)}`,
+  );
   await manager.stopAll();
 });
