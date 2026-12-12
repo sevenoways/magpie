@@ -16,6 +16,18 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # Files that cannot change what ends up in the image. A push touching only
+    # these skips the build; a push touching one of them *and* anything else
+    # still builds, which is what makes this safe for a release commit that
+    # carries a changelog entry alongside the version bump.
+    #
+    # Keep this list short and obviously inert. Anything that is read at
+    # runtime, copied into the image, or consulted by the Supervisor does not
+    # belong here — a missed rebuild is a silently stale add-on, which costs
+    # far more to notice than a wasted five minutes of CI.
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
   workflow_dispatch:
 
 # One release at a time. Two runs racing to move main is how the first attempt
