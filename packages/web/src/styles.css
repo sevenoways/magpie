@@ -504,13 +504,40 @@ button:focus-visible {
   background: var(--bg-sunken);
 }
 
+/* A tile per example: the face, and the means to say it is not them. */
 .person-example {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.person-example img,
+.person-example-blank {
   width: 96px;
   height: 96px;
   border-radius: var(--radius-sm);
   object-fit: cover;
   background: var(--bg);
   border: 1px solid var(--border);
+}
+
+/* An example learned before pictures were kept for every one. Shown rather
+   than hidden: it still decides who gets recognised, so it has to be
+   removable, and a gap in the row is how you notice it exists. */
+.person-example-blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--text-dim);
+  font-size: 24px;
+}
+
+.btn-small {
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
 /* A name is not a zone, and should not look like one. */

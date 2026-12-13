@@ -65,8 +65,17 @@ export interface KnownPerson {
   name: string;
   /** How many faces of them are remembered. */
   examples: number;
-  /** How many pictures are kept, which is fewer than the examples. */
+  /** How many pictures are kept, which may be fewer than the examples. */
   photos: number;
+  /**
+   * Whether each example has a picture, in order.
+   *
+   * One entry per example rather than a count, because a tile has to be shown
+   * for every example — including the ones with no picture — or the examples
+   * that cannot be looked at are also the ones that cannot be removed, which
+   * is precisely backwards.
+   */
+  pictures?: boolean[];
   createdAt: number;
 }
 
@@ -272,6 +281,23 @@ export const api = {
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error ?? `could not forget that: ${response.status}`);
     }
+  },
+
+  /** Remove one example of a person: the picture and the numbers behind it. */
+  forgetExample: async (body: { personId: string; n: number }): Promise<{ forgotten: boolean }> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/forget-example'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      forgotten?: boolean;
+    };
+    if (!response.ok) {
+      throw new Error(data.error ?? `could not remove that picture: ${response.status}`);
+    }
+    return { forgotten: Boolean(data.forgotten) };
   },
 
   previousStorage: () => getJson<PreviousStorage>('/api/storage/previous'),

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
-import { api, apiUrl, relativeTime, type PeopleState } from '../api';
+import { api, apiUrl, relativeTime, type KnownPerson, type PeopleState } from '../api';
 
 /**
  * Naming the faces the cameras have seen.
@@ -136,6 +136,33 @@ export function People(): JSX.Element {
     setBusy(what.faceId ?? what.personId);
     try {
       await api.forgetFace(what);
+      await reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  /**
+   * Remove one example of a person.
+   *
+   * The confirmation is not ceremony. Until this existed the only repair for
+   * a gallery with a wrong face in it was Forget, which throws away the good
+   * examples with the bad; this button is the precise version of that, and a
+   * mis-click here deletes a face the person was correctly named from.
+   */
+  const forgetExample = async (person: KnownPerson, n: number): Promise<void> => {
+    const last = person.examples === 1;
+    const asked = last
+      ? `That is the only example of ${person.name} left, so removing it forgets them. Carry on?`
+      : `Remove this face from ${person.name}? Magpie will stop matching on it.`;
+    if (!window.confirm(asked)) return;
+
+    setBusy(`${person.id}:${n}`);
+    try {
+      const { forgotten } = await api.forgetExample({ personId: person.id, n });
+      if (forgotten) setOpenPerson(undefined);
       await reload();
     } catch (err) {
       setError((err as Error).message);
@@ -365,36 +392,59 @@ export function People(): JSX.Element {
                   */}
                   {open && (
                     <div className="person-examples">
-                      {person.photos === 0 ? (
+                      {/*
+                        One tile per example, pictured or not, each with the
+                        means to remove it. Every one of these is a face
+                        Magpie will answer to this name for, so this is the
+                        list to check when somebody is being recognised in
+                        the wrong people — and the place to fix it without
+                        forgetting the person wholesale.
+                      */}
+                      {Array.from({ length: person.examples }, (_, n) => {
+                        const pictured = person.pictures?.[n] ?? n < person.photos;
+                        const working = busy === `${person.id}:${n}`;
+                        return (
+                          <figure className="person-example" key={n}>
+                            {pictured ? (
+                              <img
+                                src={apiUrl(
+                                  `/api/plugins/recognise-faces/face?personId=${person.id}&n=${n}`,
+                                )}
+                                alt={`${person.name}, example ${n + 1}`}
+                                width={96}
+                                height={96}
+                              />
+                            ) : (
+                              <span className="person-example-blank" aria-hidden="true">
+                                ?
+                              </span>
+                            )}
+                            <figcaption>
+                              <button
+                                type="button"
+                                className="btn btn-small"
+                                onClick={() => void forgetExample(person, n)}
+                                disabled={busy !== undefined}
+                                title={
+                                  pictured
+                                    ? 'Remove this face from this person'
+                                    : 'No picture was kept of this example. Remove it anyway.'
+                                }
+                              >
+                                {working ? 'Removing\u2026' : 'Not them'}
+                              </button>
+                            </figcaption>
+                          </figure>
+                        );
+                      })}
+                      {person.photos < person.examples && (
                         <span className="hint">
-                          No pictures of {person.name} are kept. One is saved each time a face
-                          is named, so somebody named before Magpie started keeping them has
-                          none. The numbers it matches on are unaffected.
+                          {person.examples - person.photos} of these{' '}
+                          {person.examples - person.photos === 1 ? 'has' : 'have'} no picture:
+                          they were learned before Magpie kept one for every example. They
+                          still count towards who gets recognised, and can be removed from
+                          here like any other.
                         </span>
-                      ) : (
-                        <>
-                          {Array.from({ length: person.photos }, (_, n) => (
-                            <img
-                              key={n}
-                              className="person-example"
-                              src={apiUrl(
-                                `/api/plugins/recognise-faces/face?personId=${person.id}&n=${n}`,
-                              )}
-                              alt={`${person.name}, example ${n + 1}`}
-                              width={96}
-                              height={96}
-                            />
-                          ))}
-                          {person.photos < person.examples && (
-                            <span className="hint">
-                              {person.photos} picture{person.photos === 1 ? '' : 's'},{' '}
-                              {person.examples} examples. A picture is kept when you name a
-                              face — the four most recent — but the examples also grow on
-                              their own, each time Magpie recognises someone in conditions it
-                              has not seen them in before. It matches on all of them.
-                            </span>
-                          )}
-                        </>
                       )}
                     </div>
                   )}

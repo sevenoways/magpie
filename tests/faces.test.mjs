@@ -22,6 +22,8 @@ import {
   LEARN_THRESHOLD,
   bestMatch,
   isUsefulExample,
+  alignPhotos,
+  removeExample,
   normalise,
   similarity,
 } from '../plugins/recognise-faces/dist/people.js';
@@ -645,4 +647,78 @@ test('a person close enough gets as far as the crop', async () => {
     !said.some((line) => line.includes('nobody to recognise')),
     'somebody a fifth of the frame wide was turned away',
   );
+});
+
+/**
+ * Pictures and examples have to mean the same thing index by index.
+ *
+ * They did not. Pictures were a separate list of the four most recent, so a
+ * face you could see was obviously the wrong person could not be removed —
+ * nothing recorded which of the embeddings it came from, and the embedding is
+ * what does the damage. One gallery held six examples and no pictures at all,
+ * and the only repair on offer was to forget the man entirely.
+ */
+test('older people keep their pictures against the right examples', () => {
+  // Diaz Xavier, as he was actually stored: named once, then learned from
+  // twice more. The picture belongs to the example he was named from.
+  const person = {
+    id: 'p',
+    name: 'Diaz Xavier',
+    createdAt: 0,
+    embeddings: [normalise([1, 0, 0, 0]), normalise([0.9, 0.1, 0, 0]), normalise([0.8, 0.2, 0, 0])],
+    photos: ['/share/named-from-this.jpg'],
+  };
+
+  alignPhotos(person);
+
+  assert.deepEqual(person.photos, ['/share/named-from-this.jpg', null, null]);
+  assert.equal(person.photos.length, person.embeddings.length, 'one entry per example');
+});
+
+test('removing an example takes the numbers with the picture', () => {
+  const person = {
+    id: 'p',
+    name: 'Aji',
+    createdAt: 0,
+    embeddings: [normalise([1, 0, 0, 0]), normalise([0, 1, 0, 0]), normalise([0, 0, 1, 0])],
+    photos: ['/share/him.jpg', '/share/the-neighbour.jpg', null],
+  };
+
+  const gone = removeExample(person, 1);
+
+  assert.equal(gone, '/share/the-neighbour.jpg', 'the caller is told which file to delete');
+  assert.equal(person.embeddings.length, 2, 'the embedding went too');
+  assert.deepEqual(person.photos, ['/share/him.jpg', null]);
+  // The surviving examples are the ones that were not removed, in order.
+  assert.deepEqual(person.embeddings[0], normalise([1, 0, 0, 0]));
+  assert.deepEqual(person.embeddings[1], normalise([0, 0, 1, 0]));
+});
+
+test('an example with no picture can still be removed', () => {
+  // The whole point. Aji's five self-taught examples had no pictures, and
+  // those were exactly the ones that needed to go.
+  const person = {
+    id: 'p',
+    name: 'Aji',
+    createdAt: 0,
+    embeddings: [normalise([1, 0, 0, 0]), normalise([0, 1, 0, 0])],
+    photos: [],
+  };
+
+  assert.equal(removeExample(person, 1), null, 'no file to delete, and no error either');
+  assert.equal(person.embeddings.length, 1);
+});
+
+test('removing an example that is not there changes nothing', () => {
+  const person = {
+    id: 'p',
+    name: 'Sam',
+    createdAt: 0,
+    embeddings: [normalise([1, 0, 0, 0])],
+    photos: ['/share/sam.jpg'],
+  };
+
+  assert.equal(removeExample(person, 4), null);
+  assert.equal(removeExample(person, -1), null);
+  assert.equal(person.embeddings.length, 1, 'a bad index must not shorten the gallery');
 });

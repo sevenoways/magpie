@@ -39,6 +39,8 @@ import {
   isUsefulExample,
   similarity,
   LEARN_THRESHOLD,
+  alignPhotos,
+  removeExample,
   type Person,
 } from './people.js';
 
@@ -195,15 +197,6 @@ const MIN_PERSON_FRACTION = 0.04;
 
 /** See FaceSettings.minScore: above a car's front end, below a real face. */
 export const DEFAULT_MIN_SCORE = 0.8;
-
-/**
- * How many pictures to keep per named person.
- *
- * Enough to see at a glance that they are all the same person, few enough
- * that naming somebody does not build an album of them. The oldest is
- * deleted, not merely forgotten.
- */
-const PERSON_PHOTOS_KEPT = 4;
 
 /** Which device to ask where things are, when the event does not say. */
 const DEFAULT_DETECTOR = 'detector-onnx';
@@ -793,6 +786,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         // and makes the next mistake easier.
         if (match.similarity >= LEARN_THRESHOLD && isUsefulExample(face.embedding, match.person)) {
           match.person.embeddings.push(face.embedding);
+          await this.keepLearnedPhoto(match.person, image, face);
           await this.save();
         }
         continue;
@@ -902,10 +896,43 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return;
     }
 
-    person.photos = [...(person.photos ?? []), kept];
-    while (person.photos.length > PERSON_PHOTOS_KEPT) {
-      const stale = person.photos.shift();
-      if (stale) await rm(stale, { force: true }).catch(() => undefined);
+    // Against the example it belongs to, not on the end of a separate list.
+    // The caller has just pushed the embedding, so that is the last one.
+    alignPhotos(person);
+    person.photos![person.embeddings.length - 1] = kept;
+  }
+
+  /**
+   * Keep a picture of a face Magpie recognised and chose to learn from.
+   *
+   * Examples added this way used to be invisible. Aji's gallery held six and
+   * showed none, so there was no way to notice that five of them had been
+   * taught to it by its own mistakes until the man was being seen in
+   * strangers. An example you cannot look at is an example you cannot
+   * correct.
+   *
+   * Best effort: a picture that cannot be written leaves a null, and the
+   * example still counts. Losing the thumbnail is a nuisance; refusing to
+   * learn because of it would be a worse trade.
+   */
+  private async keepLearnedPhoto(
+    person: Person,
+    image: RgbImage,
+    face: { x: number; y: number; width: number; height: number },
+  ): Promise<void> {
+    if (!this.host) return;
+    alignPhotos(person);
+    const index = person.embeddings.length - 1;
+    const dir = path.join(this.storageDir, 'people', person.id);
+    const file = path.join(dir, `${randomUUID()}.jpg`);
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeFaceCrop(this.host.config.ffmpegPath, image, face, file);
+      person.photos![index] = file;
+    } catch (err) {
+      this.host.log.debug(
+        `kept an example of ${person.name} with no picture: ${(err as Error).message}`,
+      );
     }
   }
 
@@ -928,7 +955,11 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           id: person.id,
           name: person.name,
           examples: person.embeddings.length,
-          photos: person.photos?.length ?? 0,
+          photos: person.photos?.filter(Boolean).length ?? 0,
+          // One flag per example, in order, so the dashboard can show a tile
+          // for every example rather than only for the ones with a picture —
+          // and so the Remove button on tile n removes example n.
+          pictures: person.embeddings.map((_, n) => Boolean(person.photos?.[n])),
           createdAt: person.createdAt,
         })),
         unknown: this.store.unknown.map((face) => ({
@@ -1010,6 +1041,45 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return { body: { ok: true, person: { id: person.id, name: person.name } } };
     });
 
+    /**
+     * Remove one example of a person: the picture and, crucially, the numbers
+     * behind it.
+     *
+     * This is the repair that did not exist when a stranger was announced as
+     * a householder. The gallery had taught itself five bad examples and the
+     * only button on the screen was Forget, which throws away the good ones
+     * too and makes you name the person again from scratch.
+     *
+     * Removing the last example forgets the person, because somebody with no
+     * examples can never be recognised again and a row that can only sit
+     * there is worse than an honest absence. The dashboard says so on the
+     * button before you press it.
+     */
+    host.route('POST', '/forget-example', async (req) => {
+      const body = (req.body ?? {}) as { personId?: string; n?: number };
+      const person = this.store.people.find((p) => p.id === body.personId);
+      if (!person) return { status: 404, body: { error: 'no such person' } };
+
+      const index = Number(body.n);
+      if (!Number.isInteger(index) || index < 0 || index >= person.embeddings.length) {
+        return { status: 400, body: { error: 'no such example' } };
+      }
+
+      const photo = removeExample(person, index);
+      if (photo) await rm(photo, { force: true }).catch(() => undefined);
+
+      const forgotten = person.embeddings.length === 0;
+      if (forgotten) this.store.people = this.store.people.filter((p) => p.id !== person.id);
+      await this.save();
+
+      host.log.info(
+        forgotten
+          ? `${person.name} forgotten: the last example was removed by hand`
+          : `an example of ${person.name} was removed by hand, ${person.embeddings.length} left`,
+      );
+      return { body: { ok: true, forgotten, left: person.embeddings.length } };
+    });
+
     // Forget a person entirely, or one waiting face.
     host.route('POST', '/forget', async (req) => {
       const body = (req.body ?? {}) as { personId?: string; faceId?: string };
@@ -1022,7 +1092,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         // are kept too, it has to mean those as well, or "Forget" would
         // leave the photographs of somebody behind on the disk.
         for (const person of going) {
-          for (const file of person.photos ?? []) await rm(file, { force: true }).catch(() => undefined);
+          for (const file of person.photos ?? []) {
+            if (file) await rm(file, { force: true }).catch(() => undefined);
+          }
         }
       }
       if (body.faceId) {
@@ -1042,6 +1114,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       this.store = JSON.parse(await readFile(this.storePath, 'utf8')) as Store;
       this.store.people ??= [];
       this.store.unknown ??= [];
+      // Pictures used to be a separate list of the four most recent. Bring
+      // whatever is on disk into step with the examples, so an index means
+      // one thing everywhere from here on.
+      for (const person of this.store.people) alignPhotos(person);
     } catch {
       this.store = { people: [], unknown: [] };
     }

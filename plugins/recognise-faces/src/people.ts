@@ -17,7 +17,8 @@ export interface Person {
   /** Several per person: one photo of a face is one angle, one light, one day. */
   embeddings: number[][];
   /**
-   * Paths to the crops this person was named from.
+   * One entry per example, in step with `embeddings`: the path to the picture
+   * that example came from, or null where no picture was kept.
    *
    * Recognition does not need these — the embeddings are what matching uses,
    * and this code used to delete the picture the moment a face was named, so
@@ -26,8 +27,19 @@ export interface Person {
    * is hard to check: there is no way to see that "Aji" is five pictures of
    * Aji and not three of him and two of a neighbour, which is exactly the
    * mistake that quietly ruins recognition. Forgetting a person deletes them.
+   *
+   * Index-aligned on purpose, and that is the whole of the change that made
+   * this useful. It used to be a separate list of the four most recent
+   * pictures, which could be shown but not acted on: a picture that was
+   * obviously the wrong person could not be removed, because nothing recorded
+   * which of the twelve embeddings it belonged to — and the embedding is the
+   * thing doing the damage. Aji's gallery had six examples and no pictures at
+   * all, so the only available repair was to forget the man entirely.
+   *
+   * Nulls are honest about older people, whose pictures were kept under the
+   * old scheme and cannot be matched up after the fact.
    */
-  photos?: string[];
+  photos?: (string | null)[];
   createdAt: number;
 }
 
@@ -141,4 +153,33 @@ export function bestMatch(
 export function isUsefulExample(embedding: number[], person: Person, ceiling = 0.92): boolean {
   if (person.embeddings.length >= 12) return false;
   return !person.embeddings.some((known) => similarity(embedding, known) > ceiling);
+}
+
+/**
+ * Put `photos` in step with `embeddings`, so an index means the same thing in
+ * both.
+ *
+ * Called when the store is read. People named before the two were aligned
+ * have fewer pictures than examples, and the pictures they do have were
+ * appended in naming order — so the early ones line up and the rest are
+ * honestly unknown.
+ */
+export function alignPhotos(person: Person): void {
+  const photos = person.photos ?? [];
+  person.photos = person.embeddings.map((_, index) => photos[index] ?? null);
+}
+
+/**
+ * Drop one example, returning the picture to delete with it.
+ *
+ * The embedding goes first and foremost: a picture removed while the numbers
+ * behind it stay would leave the wrong face still matching, invisibly, which
+ * is worse than not offering the button at all.
+ */
+export function removeExample(person: Person, index: number): string | null {
+  alignPhotos(person);
+  if (index < 0 || index >= person.embeddings.length) return null;
+  person.embeddings.splice(index, 1);
+  const [photo] = person.photos!.splice(index, 1);
+  return photo ?? null;
 }
