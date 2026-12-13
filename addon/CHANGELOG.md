@@ -9,31 +9,7 @@ at the time.
 
 ## 2.6.0
 
-### Added
-
-- Open a person on the People tab and every face Magpie answers to their name
-  for is now shown, each with a **Not them** button that removes it — the
-  picture and the numbers behind it. Removing the last one forgets the person,
-  and says so before it does.
-
-  Until now the only repair for a gallery with a wrong face in it was Forget,
-  which throws away the good examples along with the bad and makes you name
-  the person again from nothing.
-
-### Changed
-
-- A picture is kept for **every** example, including the ones Magpie learns
-  on its own. Pictures used to be saved only when you named a face by hand,
-  four at most, and in a separate list from the examples. So the examples
-  Magpie had taught itself — the ones that go wrong quietly — were the exact
-  ones you could not see. One gallery held six examples and showed no
-  pictures at all.
-
-  Pictures now line up with examples one for one, which is what makes
-  removing a single face possible: the tile you are looking at and the
-  numbers that match on it are the same thing. Examples learned before this
-  release appear with a dashed outline and no picture. They still decide who
-  gets recognised, and they can be removed from the same place.
+- Show every face a person is known by, and let one be removed
 
 ## 2.5.0
 
