@@ -49,69 +49,111 @@ export class CameraManager {
     },
   ) {}
 
-  async startAll(): Promise<void> {
-    const { config, log, bus, store } = this.opts;
-    const enabled = config.cameras.filter((c) => c.enabled !== false);
+  /**
+   * Subscribe to the bus. Public and idempotent, because it has to happen
+   * before the plugins load: a plugin that announces something as it
+   * starts — the gallery saying who it holds, for one — would otherwise be
+   * speaking into a room with nobody in it, and startAll runs later.
+   */
+  wireBus(): void {
+    if (this.busWired) return;
+    this.busWired = true;
+    const { log, bus, store } = this.opts;
 
     // A recognition lands seconds after the event it belongs to, and comes
     // from a plugin that cannot reach the store itself. Writing it here is
     // what lets the Events list say who was at the door rather than
     // "person". Wired once: startAll runs again on a config reload, and two
     // subscriptions would mean two writes of the same name.
-    if (!this.busWired) {
-      this.busWired = true;
 
-      // Write down every event, wherever it came from.
-      //
-      // upsertEvent used to be called in one place: the camera worker's own
-      // handler, which was right while Magpie did its own detecting. 2.0.0
-      // turned that off and left the camera's AI as the only source — and
-      // that is a plugin, which emits straight onto the bus and never goes
-      // near the worker. So from 2.0.0 until this was noticed, not one event
-      // was written down. They fired, they notified, and they vanished; the
-      // Events tab went on showing the last day Magpie detected for itself,
-      // frozen, while the house was being told about people in real time.
-      for (const name of ['event.new', 'event.update', 'event.end'] as const) {
-        bus.on(name, (event) => {
-          try {
-            store.upsertEvent(event);
-          } catch (err) {
-            log.warn(`could not store event ${event.id}: ${(err as Error).message}`);
-          }
-        });
-      }
-
-      // And give it a picture. The worker saves one for events it raised
-      // itself; an event from the camera's AI never passed through it, so
-      // without this every row in the Events tab would be blank.
-      bus.on('event.new', (event) => void this.captureSnapshot(event.id, event.cameraId));
-
-      // A better picture than the one taken on arrival, from whichever
-      // plugin had one. It overwrites deliberately: the live grab above is
-      // a fallback for an event no plugin had a frame for, and where both
-      // exist the held frame is the one with the person in it.
-      bus.on('event.snapshot', ({ eventId, cameraId, jpeg, at }) => {
-        // How far before the event the frame was taken, which is the whole
-        // point of preferring it. Said in the log so that whether this path
-        // is working can be read rather than guessed at from the picture.
-        const started = store.getEvent(eventId)?.startedAt;
-        const gap =
-          started === undefined ? undefined : Math.round((at - started) / 100) / 10;
-        const from =
-          gap === undefined
-            ? 'a held frame'
-            : `the held frame ${gap >= 0 ? '+' : ''}${gap}s from the event`;
-        void this.saveSnapshot(eventId, cameraId, jpeg, from);
-      });
-
-      bus.on('face.recognised', ({ eventId, name, similarity }) => {
+    // Write down every event, wherever it came from.
+    //
+    // upsertEvent used to be called in one place: the camera worker's own
+    // handler, which was right while Magpie did its own detecting. 2.0.0
+    // turned that off and left the camera's AI as the only source — and
+    // that is a plugin, which emits straight onto the bus and never goes
+    // near the worker. So from 2.0.0 until this was noticed, not one event
+    // was written down. They fired, they notified, and they vanished; the
+    // Events tab went on showing the last day Magpie detected for itself,
+    // frozen, while the house was being told about people in real time.
+    for (const name of ['event.new', 'event.update', 'event.end'] as const) {
+      bus.on(name, (event) => {
         try {
-          store.setPerson(eventId, name, similarity);
+          store.upsertEvent(event);
         } catch (err) {
-          log.warn(`could not record ${name} on ${eventId}: ${(err as Error).message}`);
+          log.warn(`could not store event ${event.id}: ${(err as Error).message}`);
         }
       });
     }
+
+    // And give it a picture. The worker saves one for events it raised
+    // itself; an event from the camera's AI never passed through it, so
+    // without this every row in the Events tab would be blank.
+    bus.on('event.new', (event) => void this.captureSnapshot(event.id, event.cameraId));
+
+    // A better picture than the one taken on arrival, from whichever
+    // plugin had one. It overwrites deliberately: the live grab above is
+    // a fallback for an event no plugin had a frame for, and where both
+    // exist the held frame is the one with the person in it.
+    bus.on('event.snapshot', ({ eventId, cameraId, jpeg, at }) => {
+      // How far before the event the frame was taken, which is the whole
+      // point of preferring it. Said in the log so that whether this path
+      // is working can be read rather than guessed at from the picture.
+      const started = store.getEvent(eventId)?.startedAt;
+      const gap =
+        started === undefined ? undefined : Math.round((at - started) / 100) / 10;
+      const from =
+        gap === undefined
+          ? 'a held frame'
+          : `the held frame ${gap >= 0 ? '+' : ''}${gap}s from the event`;
+      void this.saveSnapshot(eventId, cameraId, jpeg, from);
+    });
+
+    bus.on('face.recognised', ({ eventId, name, similarity }) => {
+      try {
+        store.setPerson(eventId, name, similarity);
+      } catch (err) {
+        log.warn(`could not record ${name} on ${eventId}: ${(err as Error).message}`);
+      }
+    });
+
+    // Forgetting somebody has to reach the events as well as the gallery.
+    // A name was removed because it was wrong — or because the person
+    // asked — and in both cases the badges on the Events tab are the most
+    // visible place it is still being asserted.
+    // The gallery announcing who it holds. Anyone else named on an event
+    // was forgotten at some point without the events hearing about it —
+    // before this existed, or by editing the file by hand.
+    bus.on('people.known', ({ names }) => {
+      try {
+        const cleared = store.keepOnlyPeople(names);
+        if (cleared) {
+          log.info(`cleared a name nobody knows any more from ${cleared} event(s)`);
+        }
+      } catch (err) {
+        log.warn(`could not reconcile event names: ${(err as Error).message}`);
+      }
+    });
+
+    bus.on('person.forgotten', ({ name }) => {
+      try {
+        const cleared = store.clearPerson(name);
+        log.info(
+          cleared
+            ? `${name} was forgotten, and the name came off ${cleared} event(s)`
+            : `${name} was forgotten; no event carried the name`,
+        );
+      } catch (err) {
+        log.warn(`could not clear ${name} from events: ${(err as Error).message}`);
+      }
+    });
+  }
+
+  async startAll(): Promise<void> {
+    const { config, log } = this.opts;
+    const enabled = config.cameras.filter((c) => c.enabled !== false);
+
+    this.wireBus();
 
     if (!enabled.length) {
       log.warn(`no cameras configured; add one to ${this.opts.configFile}`);

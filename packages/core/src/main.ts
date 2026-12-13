@@ -264,11 +264,6 @@ async function main(): Promise<void> {
     bus,
     logger,
   });
-  await plugins.loadAll();
-  if (!plugins.pluginIds().length) {
-    logger.warn('no plugins loaded — run `npm run build` so the plugin dist/ folders exist');
-  }
-
   const cameras = new CameraManager({
     config,
     configFile: file,
@@ -278,6 +273,19 @@ async function main(): Promise<void> {
     log: logger,
     timeoutFlag,
   });
+
+  // Listening before the plugins load, not after. A plugin that says
+  // something as it starts — the face gallery announcing who it holds, so
+  // that names nobody knows any more can come off old events — would
+  // otherwise say it to an empty room. Wiring is idempotent; startAll calls
+  // it again and it does nothing.
+  cameras.wireBus();
+
+  await plugins.loadAll();
+  if (!plugins.pluginIds().length) {
+    logger.warn('no plugins loaded — run `npm run build` so the plugin dist/ folders exist');
+  }
+
   await cameras.startAll();
 
   // Bridges sync after cameras, so they advertise devices that already exist.

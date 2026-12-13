@@ -118,3 +118,63 @@ test('a later update does not wipe the name off an event', async () => {
   const [found] = db.queryEvents({});
   assert.equal(found.personName, 'Diaz Xavier');
 });
+
+/**
+ * Forgetting somebody has to reach the events too.
+ *
+ * Aji was forgotten on the People tab and went on being named on the Events
+ * tab, on the very sighting of a stranger that had made him worth forgetting.
+ * The gallery no longer believed it; the screen went on asserting it.
+ */
+test('forgetting a person takes their name off the events', async () => {
+  const db = await store();
+  db.upsertEvent(event('e1'));
+  db.upsertEvent(event('e2'));
+  db.upsertEvent(event('e3'));
+  db.setPerson('e1', 'Aji', 0.46);
+  db.setPerson('e2', 'Aji', 0.52);
+  db.setPerson('e3', 'Diaz Xavier', 0.61);
+
+  assert.equal(db.clearPerson('Aji'), 2, 'both of his events, and only his');
+
+  const byId = Object.fromEntries(db.queryEvents({}).map((e) => [e.id, e]));
+  assert.equal(byId.e1.personName, undefined);
+  assert.equal(byId.e1.personScore, undefined, 'the score goes with the name');
+  assert.equal(byId.e2.personName, undefined);
+  assert.equal(byId.e3.personName, 'Diaz Xavier', 'somebody else kept theirs');
+
+  // The events themselves stay. Somebody did walk past the door; it is only
+  // the claim about who they were that has been withdrawn.
+  assert.equal(db.queryEvents({}).length, 3);
+});
+
+test('a name nobody knows any more is cleaned up on start', async () => {
+  // The repair for people forgotten before any of this existed, or removed
+  // by editing the file by hand. The gallery says who it holds and anyone
+  // else named on an event is a claim nothing stands behind.
+  const db = await store();
+  db.upsertEvent(event('e1'));
+  db.upsertEvent(event('e2'));
+  db.setPerson('e1', 'Aji', 0.46);
+  db.setPerson('e2', 'Diaz Xavier', 0.61);
+
+  assert.equal(db.keepOnlyPeople(['Diaz Xavier']), 1);
+
+  const byId = Object.fromEntries(db.queryEvents({}).map((e) => [e.id, e]));
+  assert.equal(byId.e1.personName, undefined);
+  assert.equal(byId.e2.personName, 'Diaz Xavier');
+
+  // Idempotent: a restart must not keep reporting work it is not doing.
+  assert.equal(db.keepOnlyPeople(['Diaz Xavier']), 0);
+});
+
+test('an empty gallery clears every name', async () => {
+  // Correct, and the reason the caller must never call this merely because
+  // it failed to read its own file.
+  const db = await store();
+  db.upsertEvent(event('e1'));
+  db.setPerson('e1', 'Aji', 0.46);
+
+  assert.equal(db.keepOnlyPeople([]), 1);
+  assert.equal(db.queryEvents({})[0].personName, undefined);
+});

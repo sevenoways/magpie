@@ -101,6 +101,24 @@ export interface MagpieEvents {
   /** A face that matched nobody. The stranger at the door is usually the
    *  notification that matters, so it is a first-class event, not an absence. */
   'face.unknown': FaceSighting;
+  /**
+   * A person was forgotten, so nothing should go on claiming to be them.
+   *
+   * Carries the name as well as the id because the events table records only
+   * the name — it is what was shown on the screen, and the id of somebody
+   * deleted means nothing to a row written months ago.
+   */
+  'person.forgotten': { personId: string; name: string; at: number };
+  /**
+   * Everyone Magpie currently knows, so stale names can be cleaned up.
+   *
+   * Sent when the gallery is read and whenever it changes. The gallery is the
+   * authority on who exists; an event naming somebody who is no longer in it
+   * is a claim nothing stands behind any more. This exists because a person
+   * forgotten before `person.forgotten` did — or by a hand edit of the file —
+   * would otherwise keep their name on the Events tab for ever.
+   */
+  'people.known': { names: string[]; at: number };
   'devices.changed': { count: number };
   'log': { level: 'debug' | 'info' | 'warn' | 'error'; scope: string; message: string; at: number };
 }

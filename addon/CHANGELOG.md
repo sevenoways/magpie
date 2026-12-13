@@ -7,6 +7,30 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.7.0
+
+### Fixed
+
+- Forgetting somebody now takes their name off the events it was shown on.
+  It did not, so a name removed from the People tab went on being displayed
+  on the Events tab — including on the very sighting of a stranger that had
+  made the person worth forgetting. The gallery had stopped believing it and
+  the screen went on asserting it.
+
+  The sightings themselves stay: somebody did walk past the door. It is the
+  claim about who they were that is withdrawn, and the badge simply goes.
+
+  This applies to Forget, and to removing the last example of somebody, which
+  amounts to the same thing. Removing one bad example of a person who still
+  has others leaves the events alone — that is a correction to the gallery,
+  not a statement that every past sighting was wrong.
+
+- Names left behind by people forgotten *before* this release are cleaned up
+  on the next start. The gallery announces who it holds as it loads and
+  anything else named on an event comes off. If the gallery cannot be read,
+  nothing is touched — an empty list means "nobody is known", and a disk
+  hiccup must not be allowed to say that.
+
 ## 2.6.0
 
 - Show every face a person is known by, and let one be removed

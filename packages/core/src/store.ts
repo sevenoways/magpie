@@ -147,6 +147,48 @@ export class EventStore {
       .run(name ?? null, score ?? null, id);
   }
 
+  /** Take a name off every event that carries it, and say how many.
+   *
+   *  For when a person is forgotten. The events keep happening — somebody
+   *  did walk past the door — but the claim about who it was has been
+   *  withdrawn, and an interface that goes on showing a withdrawn name is
+   *  asserting something its own People tab no longer believes. That is how
+   *  a stranger stayed labelled as a householder after the householder had
+   *  been deleted.
+   *
+   *  By name rather than by id, because the name is all the row has. Two
+   *  people who share a name share this, which is the right answer anyway:
+   *  the badge says the name, so clearing the name clears what was shown. */
+  clearPerson(name: string): number {
+    const result = this.db
+      .prepare('UPDATE events SET person_name = NULL, person_score = NULL WHERE person_name = ?')
+      .run(name);
+    return Number(result.changes ?? 0);
+  }
+
+  /** Take off any name that is not in the list, and say how many.
+   *
+   *  The caller is the gallery, which is the only thing that knows who
+   *  exists. An empty list clears every name, and that is correct: nobody is
+   *  known, so nothing can be claimed. The caller is responsible for not
+   *  calling it when it merely failed to read its own file. */
+  keepOnlyPeople(names: string[]): number {
+    if (!names.length) {
+      const all = this.db
+        .prepare('UPDATE events SET person_name = NULL, person_score = NULL WHERE person_name IS NOT NULL')
+        .run();
+      return Number(all.changes ?? 0);
+    }
+    const holes = names.map(() => '?').join(', ');
+    const result = this.db
+      .prepare(
+        `UPDATE events SET person_name = NULL, person_score = NULL
+         WHERE person_name IS NOT NULL AND person_name NOT IN (${holes})`,
+      )
+      .run(...names);
+    return Number(result.changes ?? 0);
+  }
+
   /** Insert or update an event. Called on every new/update/end transition, so
    *  it must be idempotent on id. */
   upsertEvent(event: DetectionEvent): void {

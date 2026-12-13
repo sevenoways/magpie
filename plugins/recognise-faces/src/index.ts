@@ -295,6 +295,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
 
     await this.loadStore();
+    this.announceKnownPeople();
 
     try {
       this.ort = (await import('onnxruntime-node')) as unknown as Parameters<
@@ -1069,7 +1070,14 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       if (photo) await rm(photo, { force: true }).catch(() => undefined);
 
       const forgotten = person.embeddings.length === 0;
-      if (forgotten) this.store.people = this.store.people.filter((p) => p.id !== person.id);
+      if (forgotten) {
+        this.store.people = this.store.people.filter((p) => p.id !== person.id);
+        // Only when the person themselves goes. Removing one bad example is
+        // a correction to the gallery, not a statement that every past
+        // sighting was wrong, and quietly stripping names off months of
+        // events would be a far bigger thing than the button promised.
+        host.emit('person.forgotten', { personId: person.id, name: person.name, at: Date.now() });
+      }
       await this.save();
 
       host.log.info(
@@ -1095,6 +1103,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           for (const file of person.photos ?? []) {
             if (file) await rm(file, { force: true }).catch(() => undefined);
           }
+          // And off the events, where the name is still on the screen.
+          host.emit('person.forgotten', { personId: person.id, name: person.name, at: Date.now() });
         }
       }
       if (body.faceId) {
@@ -1118,10 +1128,44 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // whatever is on disk into step with the examples, so an index means
       // one thing everywhere from here on.
       for (const person of this.store.people) alignPhotos(person);
-    } catch {
+      this.storeIsAuthoritative = true;
+    } catch (err) {
       this.store = { people: [], unknown: [] };
+      // "There is no file yet" and "the file would not read" produce the
+      // same empty gallery and mean opposite things. Only the first is
+      // evidence that nobody is known — and the difference matters, because
+      // that evidence is about to take names off the user's events.
+      this.storeIsAuthoritative = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+      if (!this.storeIsAuthoritative) {
+        this.host?.log.warn(
+          `could not read the people file, so no name will be touched: ${(err as Error).message}`,
+        );
+      }
     }
   }
+
+  /**
+   * Tell the rest of Magpie who is currently known.
+   *
+   * The events table records a name, not an id, and nothing was ever told
+   * when a person stopped existing — so a name removed from the People tab
+   * stayed on the Events tab indefinitely, which is where it is most visible
+   * and least true.
+   *
+   * Silent when the gallery could not be read: an empty list means "nobody is
+   * known", and a disk hiccup must not be allowed to say that.
+   */
+  private announceKnownPeople(): void {
+    if (!this.host || !this.storeIsAuthoritative) return;
+    this.host.emit('people.known', {
+      names: this.store.people.map((person) => person.name),
+      at: Date.now(),
+    });
+  }
+
+  /** Whether the gallery on disk was actually read, as opposed to assumed
+   *  empty after a failure. Only a real read may clear names from events. */
+  private storeIsAuthoritative = false;
 
   private async save(): Promise<void> {
     await mkdir(this.storageDir, { recursive: true });

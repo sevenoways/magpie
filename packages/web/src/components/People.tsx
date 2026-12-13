@@ -456,10 +456,11 @@ export function People(): JSX.Element {
 
         <div className="toolbar">
           <span className="hint">
-            The pictures are the faces each person was named from, kept so you can check the
-            name is on the right person. Forgetting someone deletes those pictures and every
-            example of them from this machine. Events already recorded keep the name they were
-            given at the time.
+            These are the faces Magpie answers to each name for, kept so you can check the
+            name is on the right person. <strong>Not them</strong> removes one face and the
+            numbers behind it; Forget removes the person entirely. Either way, a name that is
+            no longer known is also taken off the events it was shown on — the sightings stay,
+            but nothing goes on claiming who they were.
           </span>
         </div>
       </section>
