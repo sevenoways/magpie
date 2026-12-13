@@ -38,6 +38,7 @@ import {
   bestMatch,
   isUsefulExample,
   similarity,
+  LEARN_THRESHOLD,
   type Person,
 } from './people.js';
 
@@ -171,6 +172,26 @@ const WAIT_FOR_FOOTAGE_MS = 3 * 60_000;
  *  person. A real head is around a quarter of it; this is well below that, and
  *  still far above the few per cent that noise produces. */
 const MIN_FACE_FRACTION = 0.12;
+
+/**
+ * Smallest a person may be in the frame before it is worth looking for a
+ * face in them at all, as a fraction of the frame's width.
+ *
+ * Four per cent. Under that there has never once been a face to find: the
+ * head is a dozen real pixels, the crop blows it up to 640 across, and both
+ * models then work on detail that the upscale invented rather than anything
+ * the camera saw.
+ *
+ * The cost of letting them through is not a wasted run of the model, which
+ * would be nothing. It is that the invented detail comes out as a perfectly
+ * well-formed face embedding — a confident description of nobody — which
+ * then gets compared against the household and occasionally lands near
+ * somebody. A stranger three per cent of the frame wide was called Aji at
+ * 46% this way. Nothing downstream can tell such a face from a real one,
+ * because by the time it is 128 numbers it looks exactly like one, so the
+ * only place to stop it is here, where the person's size is still known.
+ */
+const MIN_PERSON_FRACTION = 0.04;
 
 /** See FaceSettings.minScore: above a car's front end, below a real face. */
 export const DEFAULT_MIN_SCORE = 0.8;
@@ -553,6 +574,16 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return;
     }
 
+    // Too far away to have a face, so do not invent one.
+    if (box.width < MIN_PERSON_FRACTION) {
+      this.host.log.debug(
+        `nobody to recognise on ${event.id}: the person is ` +
+          `${(box.width * 100).toFixed(1)}% of the frame wide, under ` +
+          `${MIN_PERSON_FRACTION * 100}%`,
+      );
+      return;
+    }
+
     const head = headBox(box);
     let image: Crop;
     let from: string;
@@ -752,7 +783,15 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           at: Date.now(),
         });
         // A confident sighting in different conditions is worth remembering.
-        if (isUsefulExample(face.embedding, match.person)) {
+        //
+        // Confident meaning LEARN_THRESHOLD, not merely past the threshold
+        // for saying the name. Six rounds of remembering whatever had just
+        // scraped in is what turned one man's gallery into a net that caught
+        // a stranger at the end of the drive; the examples it had taught
+        // itself resembled each other at 0.12 to 0.55. A name spoken wrongly
+        // is an annoyance that passes. An example kept wrongly is permanent
+        // and makes the next mistake easier.
+        if (match.similarity >= LEARN_THRESHOLD && isUsefulExample(face.embedding, match.person)) {
           match.person.embeddings.push(face.embedding);
           await this.save();
         }

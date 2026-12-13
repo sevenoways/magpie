@@ -44,8 +44,49 @@ export interface Match {
  * for a benchmark where a miss and a false match cost the same. Here they do
  * not — a camera that greets a stranger by name is worse than one that says
  * "unknown" — so this sits well above it.
+ *
+ * 0.55, not the 0.45 it was, after a stranger at the end of the drive was
+ * called Aji at 46%. Measured against the two galleries actually on disk at
+ * the time:
+ *
+ * - One person's examples, all named deliberately from photographs, resemble
+ *   each other at 0.57 to 0.61. That is what the same face in different
+ *   light and at different angles scores, and it is the band a real match has
+ *   to be allowed to land in.
+ * - The closest pair *between* the two people was 0.45 — the old threshold
+ *   exactly. A number that cannot separate two known householders from each
+ *   other cannot be expected to separate either of them from a passer-by.
+ *
+ * So this sits in the gap: under the same-person band, above the measured
+ * between-people one. It will cost some true matches, and that is the trade
+ * this module says it wants to make. It is an add-on option; lower it if
+ * people stop being recognised, and read {@link LEARN_THRESHOLD} first if
+ * you are tempted to, because a gallery that has gone bad cannot be fixed
+ * with a threshold.
  */
-export const DEFAULT_THRESHOLD = 0.45;
+export const DEFAULT_THRESHOLD = 0.55;
+
+/**
+ * How sure to be before learning a face.
+ *
+ * A match above {@link DEFAULT_THRESHOLD} is good enough to say a name out
+ * loud. It is *not* good enough to keep for ever as an example of that
+ * person, and treating those two as the same question is what went wrong.
+ *
+ * The gallery that produced the false match held six examples of one man.
+ * Only the first was ever looked at by a human; the other five were added by
+ * this code, each one a sighting that had scraped past the threshold. Their
+ * similarity to one another, measured afterwards, ran from 0.12 to 0.55 —
+ * so by the module's own definition most of them were not the same person as
+ * each other. Every bad example widened the net that caught the next one, and
+ * six rounds of that turned one man into a shape that fitted half the street.
+ *
+ * Learning therefore demands a match as convincing as the examples a person
+ * was named from: at or above the same-person band, not merely past the point
+ * where a name may be spoken. A sighting that is only probably them is still
+ * announced — it is just not remembered.
+ */
+export const LEARN_THRESHOLD = 0.6;
 
 /** Length-normalise, so similarity is a dot product and nothing else. */
 export function normalise(embedding: number[] | Float32Array): number[] {

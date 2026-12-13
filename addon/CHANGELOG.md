@@ -7,6 +7,44 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.5.0
+
+### Changed
+
+- A stranger is much harder to mistake for somebody you know. Three changes,
+  all from one event where a figure at the end of the drive was announced as
+  a household member at 46%:
+
+  **People too far away are no longer given faces.** Under four per cent of
+  the frame wide, the head is a dozen real pixels and the crop blows it up to
+  640 across. Both models run happily on that and produce a confident
+  description of detail the upscale invented. The event that started this was
+  a person three per cent wide. The frame is still kept as the event's
+  picture — being too far away to name is no reason to lose the photograph.
+
+  **The threshold for saying a name is 0.55, up from 0.45.** Measured against
+  the two galleries that were actually on disk: the person named from
+  photographs had examples resembling each other at 0.57 to 0.61, which is
+  what one face in different light scores, while the closest pair between the
+  two known people was 0.45 — the old threshold exactly. A number that cannot
+  tell two householders apart was never going to tell either of them from a
+  passer-by. Some true matches will now come back as unknown instead. That is
+  the trade this feature has always said it wanted.
+
+  **Magpie no longer learns from a face it is only fairly sure about.**
+  Announcing a name and keeping a face for ever are different questions and
+  were being decided by the same number. One person's gallery held six
+  examples, five of which Magpie had taught itself from sightings that just
+  scraped past the old threshold; measured afterwards they resembled each
+  other at 0.12 to 0.55, so most were not the same person as each other. Each
+  bad example widened the net that caught the next. Learning now needs 0.6,
+  the band a genuinely matching face lands in.
+
+  If somebody has been recognised wrongly before now, their stored examples
+  are already mixed and no threshold repairs that. Forget them on the People
+  tab and name them again from a clear face; what is learned from here will
+  stay theirs.
+
 ## 2.4.0
 
 - Look at every held frame, not three of six

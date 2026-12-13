@@ -19,6 +19,7 @@ import {
 } from '../plugins/recognise-faces/dist/yunet.js';
 import {
   DEFAULT_THRESHOLD,
+  LEARN_THRESHOLD,
   bestMatch,
   isUsefulExample,
   normalise,
@@ -133,6 +134,39 @@ test('a stranger is left unnamed rather than called someone else', () => {
   // And the threshold is well clear of SFace's own benchmark figure, because
   // greeting a stranger by name is worse than saying nothing.
   assert.ok(DEFAULT_THRESHOLD > 0.363);
+});
+
+test('the threshold sits above what two different people score', () => {
+  // Both numbers are measured, not chosen. The galleries on disk when a
+  // stranger was called Aji at 46% held one person named from photographs
+  // whose examples resembled each other at 0.57 to 0.61, and a closest pair
+  // between the two known people of 0.45 — which was the threshold itself.
+  const BETWEEN_PEOPLE = 0.45;
+  const SAME_PERSON = 0.57;
+
+  assert.ok(
+    DEFAULT_THRESHOLD > BETWEEN_PEOPLE,
+    'two different people scored this much; a name must need more',
+  );
+  assert.ok(
+    DEFAULT_THRESHOLD < SAME_PERSON,
+    'the same person in another light scores this much and must still be named',
+  );
+  // And still well clear of SFace's own benchmark figure, which is tuned for
+  // a world where a miss and a false match cost the same. Here they do not.
+  assert.ok(DEFAULT_THRESHOLD > 0.363);
+});
+
+test('learning demands more than speaking a name does', () => {
+  // The gallery that produced the false match taught itself five of its six
+  // examples, each from a sighting that had just scraped past the threshold.
+  // Measured afterwards they resembled each other at 0.12 to 0.55: by the
+  // module's own definition, mostly not the same person.
+  assert.ok(
+    LEARN_THRESHOLD > DEFAULT_THRESHOLD,
+    'a face good enough to announce is not good enough to keep for ever',
+  );
+  assert.ok(LEARN_THRESHOLD >= 0.6, 'at or above the band the same person scores in');
 });
 
 test('a person is judged by their closest example, not their average', () => {
@@ -526,5 +560,89 @@ test('an event with no held frame at all offers no picture', async () => {
     emitted.filter((e) => e.name === 'event.snapshot').length,
     0,
     'something was offered as a picture when there was no frame to offer',
+  );
+});
+
+/**
+ * Somebody at the end of the drive has no face, whatever the crop says.
+ *
+ * The event that prompted this: a person three per cent of the frame wide,
+ * about a dozen real pixels of head, blown up to a 640-wide crop. Both models
+ * ran happily on the result and the embedding that came out — a confident
+ * description of detail the upscale had invented — landed close enough to a
+ * householder to be announced as him at 46%.
+ *
+ * Nothing downstream can catch that. By the time a face is 128 numbers it
+ * looks exactly like a real one. The size of the person is the last moment
+ * the mistake is visible, so it has to be caught here.
+ */
+test('a person too far away is not given a face', async () => {
+  const plugin = createFacePlugin();
+  const emitted = [];
+  const said = [];
+  const held = { at: 2_000_000 - 1_400, jpeg: Buffer.from('a frame with a distant figure') };
+
+  plugin.host = {
+    log: { debug: (line) => said.push(line), info() {}, warn() {}, error() {} },
+    config: { ffmpegPath: 'ffmpeg' },
+    emit: (name, payload) => emitted.push({ name, payload }),
+    getDevice: (id) =>
+      id === 'cam1'
+        ? { getStreams: async () => [{ name: 'main', url: 'rtsp://cam/main', record: true }] }
+        : { detect: async () => [] },
+  };
+  plugin.warm = { nearest: () => held, nearestMany: () => [], heldFor: () => 6 };
+
+  await plugin.examineLive({
+    id: 'far',
+    cameraId: 'cam1',
+    label: 'person',
+    startedAt: 2_000_000,
+    // The real box from the event, to the digit.
+    box: { x: 0.42, y: 0.5, width: 0.03, height: 0.21 },
+  });
+
+  assert.ok(
+    said.some((line) => line.includes('nobody to recognise on far') && line.includes('3.0%')),
+    `the distant figure was not turned away: ${JSON.stringify(said)}`,
+  );
+
+  // But the frame is still the event's picture. Being too far away to name is
+  // no reason to fall back to a still grabbed seconds later.
+  const snapshot = emitted.find((e) => e.name === 'event.snapshot');
+  assert.ok(snapshot, 'a distant person cost the event its picture');
+  assert.equal(snapshot.payload.at, held.at);
+});
+
+test('a person close enough gets as far as the crop', async () => {
+  const plugin = createFacePlugin();
+  const said = [];
+
+  plugin.host = {
+    log: { debug: (line) => said.push(line), info() {}, warn() {}, error() {} },
+    config: { ffmpegPath: 'ffmpeg' },
+    emit() {},
+    getDevice: (id) =>
+      id === 'cam1'
+        ? { getStreams: async () => [{ name: 'main', url: 'rtsp://cam/main', record: true }] }
+        : { detect: async () => [] },
+  };
+  plugin.warm = {
+    nearest: () => ({ at: 2_000_000, jpeg: Buffer.from('not a real jpeg') }),
+    nearestMany: () => [],
+    heldFor: () => 6,
+  };
+
+  await plugin.examineLive({
+    id: 'near',
+    cameraId: 'cam1',
+    label: 'person',
+    startedAt: 2_000_000,
+    box: { x: 0.4, y: 0.3, width: 0.2, height: 0.6 },
+  });
+
+  assert.ok(
+    !said.some((line) => line.includes('nobody to recognise')),
+    'somebody a fifth of the frame wide was turned away',
   );
 });
