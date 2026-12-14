@@ -235,10 +235,31 @@ const DEFAULT_LOCATE_SCORE = 0.5;
  * The early exit at {@link LOCATE_ENOUGH} means a clear person still costs
  * one run, so the extra frames are only spent on the events that were
  * failing anyway.
+ *
+ * That test came back in 2.8.0 and the answer was neither: every log line
+ * still said three, because `WarmFrames` would only hand back frames within
+ * six seconds of the event and six keyframes span twenty. Six here was
+ * always a ceiling, never a floor, and the reach underneath it was what
+ * decided. Widening that reach is what made this number mean anything.
  */
 const LOCATE_FRAMES = 6;
 /** Good enough to stop looking at further frames. */
 const LOCATE_ENOUGH = 0.7;
+
+/**
+ * How far from the event the frames searched actually reached.
+ *
+ * In the log because its absence cost a release. "Looked at 3 held frames"
+ * reads like a camera with a long keyframe interval; it was in fact the
+ * reach cutting six candidates down to three, and nothing in the line said
+ * so. The span says which of the two it is without anyone having to guess.
+ */
+export function spanOf(frames: readonly WarmFrame[], atMs: number): string {
+  if (frames.length === 0) return '(nothing was held near it)';
+  const gaps = frames.map((frame) => (frame.at - atMs) / 1000);
+  const show = (n: number): string => `${n >= 0 ? '+' : ''}${Math.round(n * 10) / 10}s`;
+  return `(spanning ${show(Math.min(...gaps))} to ${show(Math.max(...gaps))})`;
+}
 
 /**
  * How many debug crops to keep.
@@ -466,7 +487,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // and "somebody did and we could not see them", and only the log can
       // tell them apart afterwards.
       host.log.debug(
-        `looked at ${looked} held frame(s) for ${event.cameraId} and found no ${label} above ${floor}`,
+        `looked at ${looked} held frame(s) for ${event.cameraId} ` +
+          `${spanOf(frames, event.startedAt)} and found no ${label} above ${floor}`,
       );
       return undefined;
     }

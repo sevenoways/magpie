@@ -16,7 +16,14 @@ import {
   nearestFrame,
   nearestFrames,
   keepRecent,
+  SEARCH_BEFORE_MS,
+  SEARCH_AFTER_MS,
 } from '../plugins/recognise-faces/dist/warm.js';
+
+/** The reach the face hunt actually uses. */
+const reach = { beforeMs: SEARCH_BEFORE_MS, afterMs: SEARCH_AFTER_MS };
+/** The old symmetric window, for the cases that are about the guard itself. */
+const within = (ms) => ({ beforeMs: ms, afterMs: ms });
 
 /** A stand-in JPEG: the real markers, arbitrary innards. */
 const jpeg = (body) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(body), Buffer.from([0xff, 0xd9])]);
@@ -112,16 +119,53 @@ test('nearestFrames offers several, closest first', () => {
     { at: 7000, jpeg: Buffer.from('c') },
     { at: 9000, jpeg: Buffer.from('d') },
   ];
-  const picked = nearestFrames(frames, 6000, 6000, 3);
+  const picked = nearestFrames(frames, 6000, within(6000), 3);
   assert.deepEqual(picked.map((f) => f.at), [5000, 7000, 9000]);
 });
 
-test('nearestFrames reaches backwards as readily as forwards', () => {
+test('nearestFrames reaches backwards further than forwards', () => {
+  // Not symmetry for its own sake. The event is late news: the camera
+  // decides somebody is there and then says so, and the frames worth
+  // searching are the ones from before it spoke.
   const frames = [
     { at: 4000, jpeg: Buffer.from('a') },
     { at: 8000, jpeg: Buffer.from('b') },
   ];
-  assert.deepEqual(nearestFrames(frames, 5000, 6000, 2).map((f) => f.at), [4000, 8000]);
+  assert.deepEqual(nearestFrames(frames, 5000, within(6000), 2).map((f) => f.at), [4000, 8000]);
+});
+
+test('the search reaches back over every frame held, not a third of them', () => {
+  // The regression that cost 2.4.0. Six keyframes at a four-second GOP span
+  // twenty seconds; the reach was six, so most of them could never be looked
+  // at however high the frame limit was set. The event sits at the newest
+  // frame because that is when the camera got round to mentioning anybody,
+  // which is the worst case: the reach forward is spent on frames that do
+  // not exist yet.
+  const at = 20_000;
+  const frames = [0, 4000, 8000, 12_000, 16_000, 20_000].map((t) => ({
+    at: t,
+    jpeg: Buffer.alloc(0),
+  }));
+  assert.equal(nearestFrames(frames, at, within(6000), 6).length, 2);
+  assert.equal(nearestFrames(frames, at, reach, 6).length, 6);
+});
+
+test('the search still refuses frames from before the ones held', () => {
+  // Widening the reach is not the same as removing it. A frame from a
+  // minute earlier is a picture of a different occasion.
+  const frames = [
+    { at: 0, jpeg: Buffer.from('old') },
+    { at: 58_000, jpeg: Buffer.from('near') },
+  ];
+  assert.deepEqual(nearestFrames(frames, 60_000, reach, 6).map((f) => f.at), [58_000]);
+});
+
+test('the search does not reach far forwards', () => {
+  // Frames from after the event are mostly the drive once they have gone,
+  // and each one costs a run of the detector.
+  const frames = [{ at: 30_000, jpeg: Buffer.from('later') }];
+  assert.deepEqual(nearestFrames(frames, 10_000, reach, 6), []);
+  assert.equal(SEARCH_AFTER_MS < SEARCH_BEFORE_MS, true);
 });
 
 test('nearestFrames refuses frames too far from the moment', () => {
@@ -132,15 +176,15 @@ test('nearestFrames refuses frames too far from the moment', () => {
     { at: 1000, jpeg: Buffer.from('a') },
     { at: 60000, jpeg: Buffer.from('b') },
   ];
-  assert.deepEqual(nearestFrames(frames, 60500, 6000, 3).map((f) => f.at), [60000]);
+  assert.deepEqual(nearestFrames(frames, 60500, within(6000), 3).map((f) => f.at), [60000]);
 });
 
 test('nearestFrames gives back nothing when nothing is near', () => {
-  assert.deepEqual(nearestFrames([{ at: 0, jpeg: Buffer.from('a') }], 99000, 6000, 3), []);
-  assert.deepEqual(nearestFrames([], 1000, 6000, 3), []);
+  assert.deepEqual(nearestFrames([{ at: 0, jpeg: Buffer.from('a') }], 99000, within(6000), 3), []);
+  assert.deepEqual(nearestFrames([], 1000, within(6000), 3), []);
 });
 
 test('nearestFrames honours the limit', () => {
   const frames = [1000, 1100, 1200, 1300, 1400].map((at) => ({ at, jpeg: Buffer.alloc(0) }));
-  assert.equal(nearestFrames(frames, 1200, 6000, 3).length, 3);
+  assert.equal(nearestFrames(frames, 1200, within(6000), 3).length, 3);
 });

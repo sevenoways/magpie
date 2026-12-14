@@ -7,6 +7,35 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.8.0
+
+### Fixed
+
+- The hunt for a face now reaches back over every frame Magpie is holding,
+  rather than a third of them. Since 2.4.0 it has been willing to examine six
+  held frames, and every log line since has said it looked at two or three.
+  The frame count was never what decided: a frame was only offered as a
+  candidate if it fell within six seconds of the event, and six keyframes at
+  a four-second interval span twenty. Half the evidence was in memory, in
+  date, and unreachable.
+
+  The reach is now twenty seconds back and six forward. Lopsided on purpose:
+  an event is late news — the camera decides somebody is there and then says
+  so — and the frames worth searching are the ones from before it spoke.
+  Reaching further forward mostly buys pictures of the drive after they have
+  gone, at one run of the detector each.
+
+  This does not change which frame becomes the event's picture. That still
+  takes the nearest frame within six seconds, because a picture from twenty
+  seconds earlier is a worse answer than admitting the moment was missed.
+
+### Changed
+
+- When no person is found, the log now says how far from the event the
+  frames it searched actually reached. "Looked at 3 held frame(s)" reads the
+  same whether the camera has a long keyframe interval or the reach is
+  throwing candidates away, and it took a release to notice which it was.
+
 ## 2.7.0
 
 - Take a forgotten name off the events too

@@ -85,6 +85,38 @@ const KEEP_MS = 30_000;
 export const NEAREST_MS = 6_000;
 
 /**
+ * How far either side of the moment a face hunt may reach.
+ *
+ * Wider than NEAREST_MS, and lopsided, because the two jobs want different
+ * things. Picking the event's picture wants the frame nearest the moment and
+ * would rather fall back than show one from half a minute away. Hunting for
+ * a face wants every frame the person could be in, and is free to discard
+ * the ones they are not: each candidate is handed to the detector, which
+ * says whether there is anybody there.
+ *
+ * Lopsided because the event is late news. The camera decides a person is
+ * there, then says so, and the frames worth searching are the ones from
+ * before it spoke. Reaching forward past a few seconds mostly buys frames of
+ * the drive after they have gone.
+ *
+ * Twenty seconds back is the span of six keyframes at a four-second GOP,
+ * which is the point: until this existed the reach was six seconds, so three
+ * of the six frames held could never be looked at. Raising the number of
+ * frames examined in 2.4.0 changed nothing for exactly that reason — the
+ * limit was never what was binding.
+ */
+export const SEARCH_BEFORE_MS = 20_000;
+export const SEARCH_AFTER_MS = 6_000;
+
+/** How far either side of a moment to look. */
+export interface Reach {
+  beforeMs: number;
+  afterMs: number;
+}
+
+const SEARCH_REACH: Reach = { beforeMs: SEARCH_BEFORE_MS, afterMs: SEARCH_AFTER_MS };
+
+/**
  * How long to wait before restarting a reader that stopped.
  *
  * A camera that is off, or a URL that is wrong, should not become a spawn
@@ -148,11 +180,11 @@ export function nearestFrame(
 export function nearestFrames(
   frames: readonly WarmFrame[],
   atMs: number,
-  withinMs: number,
+  reach: Reach,
   limit: number,
 ): WarmFrame[] {
   return frames
-    .filter((frame) => Math.abs(frame.at - atMs) <= withinMs)
+    .filter((frame) => frame.at >= atMs - reach.beforeMs && frame.at <= atMs + reach.afterMs)
     .sort((a, b) => Math.abs(a.at - atMs) - Math.abs(b.at - atMs))
     .slice(0, limit);
 }
@@ -268,8 +300,8 @@ export class WarmStream {
   }
 
   /** The frames near a moment, closest first. */
-  nearestMany(atMs: number, limit: number, withinMs = NEAREST_MS): WarmFrame[] {
-    return nearestFrames(this.frames, atMs, withinMs, limit);
+  nearestMany(atMs: number, limit: number, reach: Reach = SEARCH_REACH): WarmFrame[] {
+    return nearestFrames(this.frames, atMs, reach, limit);
   }
 
   private take(chunk: Buffer): void {
@@ -356,8 +388,8 @@ export class WarmFrames {
     return this.readers.get(cameraId)?.stream.nearest(atMs, withinMs);
   }
 
-  nearestMany(cameraId: string, atMs: number, limit: number, withinMs?: number): WarmFrame[] {
-    return this.readers.get(cameraId)?.stream.nearestMany(atMs, limit, withinMs) ?? [];
+  nearestMany(cameraId: string, atMs: number, limit: number, reach?: Reach): WarmFrame[] {
+    return this.readers.get(cameraId)?.stream.nearestMany(atMs, limit, reach) ?? [];
   }
 
   /** How many frames are held for a camera. For the log, not for logic. */

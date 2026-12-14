@@ -35,7 +35,7 @@ import {
   pickFullStream,
   squareHeadFilter,
 } from '../plugins/recognise-faces/dist/frames.js';
-import createFacePlugin from '../plugins/recognise-faces/dist/index.js';
+import createFacePlugin, { spanOf } from '../plugins/recognise-faces/dist/index.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -721,4 +721,17 @@ test('removing an example that is not there changes nothing', () => {
   assert.equal(removeExample(person, 4), null);
   assert.equal(removeExample(person, -1), null);
   assert.equal(person.embeddings.length, 1, 'a bad index must not shorten the gallery');
+});
+
+test('the log says how far from the event the frames it searched reached', () => {
+  // Without this the line reads the same whether the camera has a long
+  // keyframe interval or the reach is throwing candidates away, and telling
+  // those two apart afterwards is the whole point of logging it.
+  const at = 20_000;
+  const frames = [16_000, 20_000, 4000].map((t) => ({ at: t, jpeg: Buffer.alloc(0) }));
+  assert.equal(spanOf(frames, at), '(spanning -16s to +0s)');
+});
+
+test('the log does not claim a span when nothing was held', () => {
+  assert.equal(spanOf([], 1000), '(nothing was held near it)');
 });
