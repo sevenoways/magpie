@@ -9,29 +9,7 @@ at the time.
 
 ## 2.9.0
 
-### Added
-
-- Zones now decide whether a face is worth looking for. They were drawable
-  and they were stored, but only Magpie's own detector ever read them: the
-  tracker stamps a track with the zones it has entered, and this
-  installation does not run that detector — the camera does the detecting.
-  So every camera-triggered event arrived with an empty zone list, and the
-  polygons on the Zones tab decided nothing at all.
-
-  They decide something now, because by the time the face path has placed a
-  person it knows where they are. An evening of events made the case: all of
-  them were people out on the road, four to nine percent of the frame wide,
-  and each cost six runs of the detector and a face pass to conclude what a
-  polygon around the drive would have said at once.
-
-  A camera with no zones is unchanged, and so is one whose zones are only
-  about vehicles: a zone has to name people, or name nothing, before it will
-  turn anybody away. Drawing a polygon for cars will not quietly stop every
-  face in the house being recognised.
-
-  The event itself is unaffected — the sighting is still recorded and still
-  gets its picture. What the zone decides is only whether to go looking for
-  a face in it.
+- Let zones decide whether a face is worth looking for
 
 ## 2.8.0
 
