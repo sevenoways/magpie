@@ -10,6 +10,7 @@ import type {
   PluginHost,
   StreamSpec,
   VideoCamera,
+  Zone,
 } from '@magpie/sdk';
 import { FaceRecogniser, type RgbImage } from './recogniser.js';
 import {
@@ -32,6 +33,7 @@ import {
   LOCATE_HEIGHT,
 } from './locate.js';
 import { WarmFrames, type WarmFrame } from './warm.js';
+import { zoneVerdict } from './zones.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
   DEFAULT_THRESHOLD,
@@ -438,6 +440,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * Returns nothing if no frame holds a convincing person. That is the
    * honest answer, and a missing face is better than a face made of tarmac.
    */
+  /**
+   * The zones drawn on a camera, read fresh every time.
+   *
+   * Not cached on purpose. The Zones tab edits `host.config` in place, so
+   * reading it per event means a polygon moved in the browser takes effect
+   * on the next person rather than on the next restart — which is the only
+   * way anybody can tell whether they have drawn it in the right place.
+   */
+  private cameraZones(cameraId: string): Zone[] | undefined {
+    return this.host?.config.cameras.find((camera) => camera.id === cameraId)?.zones;
+  }
+
   private async locate(
     event: FaceEvent,
     frames: readonly WarmFrame[],
@@ -596,6 +610,19 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         `nobody to recognise on ${event.id}: the person is ` +
           `${(box.width * 100).toFixed(1)}% of the frame wide, under ` +
           `${MIN_PERSON_FRACTION * 100}%`,
+      );
+      return;
+    }
+
+    // Somewhere worth looking, as the zones drawn on this camera define it.
+    //
+    // After the distance gate rather than before it, so the log says "too
+    // far" for somebody too far away in the drive, which is a different
+    // problem from somebody on the road.
+    const verdict = zoneVerdict(box, this.cameraZones(event.cameraId), event.label ?? 'person');
+    if (!verdict.allowed) {
+      this.host.log.debug(
+        `not looking for a face on ${event.id}: ${verdict.why ?? 'they are outside every zone'}`,
       );
       return;
     }

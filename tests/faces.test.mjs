@@ -36,6 +36,7 @@ import {
   squareHeadFilter,
 } from '../plugins/recognise-faces/dist/frames.js';
 import createFacePlugin, { spanOf } from '../plugins/recognise-faces/dist/index.js';
+import { zoneVerdict } from '../plugins/recognise-faces/dist/zones.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -510,7 +511,7 @@ test('a frame nobody could be placed in is still the picture', async () => {
 
   plugin.host = {
     log: { debug() {}, info() {}, warn() {}, error() {} },
-    config: { ffmpegPath: 'ffmpeg' },
+    config: { ffmpegPath: 'ffmpeg', cameras: [] },
     emit: (name, payload) => emitted.push({ name, payload }),
     getDevice: (id) =>
       id === 'cam1'
@@ -542,7 +543,7 @@ test('an event with no held frame at all offers no picture', async () => {
 
   plugin.host = {
     log: { debug() {}, info() {}, warn() {}, error() {} },
-    config: { ffmpegPath: 'ffmpeg' },
+    config: { ffmpegPath: 'ffmpeg', cameras: [] },
     emit: (name, payload) => emitted.push({ name, payload }),
     getDevice: (id) =>
       id === 'cam1'
@@ -586,7 +587,7 @@ test('a person too far away is not given a face', async () => {
 
   plugin.host = {
     log: { debug: (line) => said.push(line), info() {}, warn() {}, error() {} },
-    config: { ffmpegPath: 'ffmpeg' },
+    config: { ffmpegPath: 'ffmpeg', cameras: [] },
     emit: (name, payload) => emitted.push({ name, payload }),
     getDevice: (id) =>
       id === 'cam1'
@@ -622,7 +623,7 @@ test('a person close enough gets as far as the crop', async () => {
 
   plugin.host = {
     log: { debug: (line) => said.push(line), info() {}, warn() {}, error() {} },
-    config: { ffmpegPath: 'ffmpeg' },
+    config: { ffmpegPath: 'ffmpeg', cameras: [] },
     emit() {},
     getDevice: (id) =>
       id === 'cam1'
@@ -734,4 +735,83 @@ test('the log says how far from the event the frames it searched reached', () =>
 
 test('the log does not claim a span when nothing was held', () => {
   assert.equal(spanOf([], 1000), '(nothing was held near it)');
+});
+
+/**
+ * Zones, for a camera whose detections come from the camera.
+ *
+ * The polygons were already drawable and already stored; nothing consulted
+ * them on this path, because the tracker that stamps zones onto a track is
+ * part of a detector this installation does not run. These guard the
+ * difference between "ignore the road" and "ignore everybody".
+ */
+const drive = {
+  name: 'drive',
+  // A box over the lower middle of the frame.
+  polygon: [
+    { x: 0.3, y: 0.5 },
+    { x: 0.8, y: 0.5 },
+    { x: 0.8, y: 1 },
+    { x: 0.3, y: 1 },
+  ],
+};
+/** Bottom-centre inside the drive, which is where a person meets the ground. */
+const inDrive = { x: 0.5, y: 0.6, width: 0.1, height: 0.3 };
+/** Over on the road, left of the polygon. */
+const onRoad = { x: 0.02, y: 0.6, width: 0.05, height: 0.2 };
+
+test('a person in the drive is worth looking at', () => {
+  const verdict = zoneVerdict(inDrive, [drive], 'person');
+  assert.equal(verdict.allowed, true);
+  assert.equal(verdict.zone, 'drive');
+});
+
+test('a person out on the road is not', () => {
+  const verdict = zoneVerdict(onRoad, [drive], 'person');
+  assert.equal(verdict.allowed, false);
+  assert.match(verdict.why, /outside drive/);
+});
+
+test('a camera with no zones goes on watching everything', () => {
+  // The failure that would be invisible: zones are optional, and a camera
+  // without them must behave exactly as it did before they existed.
+  assert.equal(zoneVerdict(onRoad, undefined, 'person').allowed, true);
+  assert.equal(zoneVerdict(onRoad, [], 'person').allowed, true);
+});
+
+test('a zone that is only about cars does not mute people', () => {
+  // Drawing one polygon to catch vehicles on the road must not stop every
+  // face in the house being recognised, which is the quietest way this
+  // could go wrong.
+  const carsOnly = { ...drive, name: 'parking', labels: ['car'] };
+  assert.equal(zoneVerdict(onRoad, [carsOnly], 'person').allowed, true);
+});
+
+test('a zone that names people does judge them', () => {
+  const peopleToo = { ...drive, labels: ['person', 'car'] };
+  assert.equal(zoneVerdict(onRoad, [peopleToo], 'person').allowed, false);
+  assert.equal(zoneVerdict(inDrive, [peopleToo], 'person').allowed, true);
+});
+
+test('any one zone is enough', () => {
+  const porch = {
+    name: 'porch',
+    polygon: [
+      { x: 0, y: 0.5 },
+      { x: 0.1, y: 0.5 },
+      { x: 0.1, y: 1 },
+      { x: 0, y: 1 },
+    ],
+  };
+  assert.equal(zoneVerdict(onRoad, [drive, porch], 'person').allowed, true);
+  assert.equal(zoneVerdict(onRoad, [drive, porch], 'person').zone, 'porch');
+});
+
+test("a zone's own minimum area still turns somebody away", () => {
+  const strict = { ...drive, minArea: 0.05 };
+  const small = { x: 0.5, y: 0.9, width: 0.05, height: 0.08 };
+  const verdict = zoneVerdict(small, [strict], 'person');
+  assert.equal(verdict.allowed, false);
+  assert.equal(verdict.zone, 'drive');
+  assert.match(verdict.why, /under its 5.0%/);
 });
