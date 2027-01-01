@@ -83,6 +83,10 @@ export MAGPIE_OWN_DETECTION="$(bashio::config 'own_detection')"
 export MAGPIE_CAMERA_DETECTIONS="$(bashio::config 'camera_detections')"
 export MAGPIE_CAMERA_SENSORS="$(bashio::config 'camera_sensors')"
 export MAGPIE_NOTIFICATION_SNAPSHOTS="$(bashio::config 'notification_snapshots')"
+export MAGPIE_RECORDING="$(bashio::config 'recording')"
+export MAGPIE_RECORDING_DIR="$(bashio::config 'recording_dir')"
+export MAGPIE_RECORDING_RETAIN_DAYS="$(bashio::config 'recording_retain_days')"
+export MAGPIE_RECORDING_MIN_FREE_GB="$(bashio::config 'recording_min_free_gb')"
 export MAGPIE_DEBUG_FACE_CROPS="$(bashio::config 'debug_face_crops')"
 
 cd /app

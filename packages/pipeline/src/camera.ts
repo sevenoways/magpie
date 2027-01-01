@@ -5,6 +5,7 @@ import type {
   DetectionEvent,
   Logger,
   MotionConfig,
+  RecordConfig,
   ObjectDetectionResult,
   ObjectDetector,
   StreamSpec,
@@ -14,6 +15,7 @@ import { FrameAssembler } from './frames.js';
 import { MotionDetector, regionsIntersectZones } from './motion.js';
 import { ObjectTracker } from './tracker.js';
 import { LatestOnly } from './latest.js';
+import { Recorder } from './recorder.js';
 import { SupervisedFfmpeg, detectStreamArgs, encodeJpeg } from './ffmpeg.js';
 
 /** Resolution the detect pipeline decodes at.
@@ -35,6 +37,7 @@ export interface CameraWorkerOptions {
   streams: StreamSpec[];
   motion: MotionConfig;
   detect: DetectConfig;
+  record: RecordConfig;
   dataDir: string;
   ffmpegPath: string;
   log: Logger;
@@ -67,6 +70,7 @@ export interface CameraStatus {
  */
 export class CameraWorker extends EventEmitter {
   private detectFfmpeg?: SupervisedFfmpeg;
+  private recorder?: Recorder;
   private assembler = new FrameAssembler(DETECT_WIDTH, DETECT_HEIGHT, 3);
   private motionDetector: MotionDetector;
   private tracker: ObjectTracker;
@@ -129,6 +133,11 @@ export class CameraWorker extends EventEmitter {
     return { ...this.status };
   }
 
+  /** The recorder, for retention and clips. Undefined when no stream suits. */
+  get recording(): Recorder | undefined {
+    return this.recorder;
+  }
+
   get zones(): Zone[] {
     return this.opts.config.zones ?? [];
   }
@@ -145,6 +154,36 @@ export class CameraWorker extends EventEmitter {
 
     log.info(`[cam:${config.id}] detect stream: ${redact(detectStream.url)}`);
     this.startDetectPipeline(detectStream);
+
+    // Recording runs on its own stream-copy process, on the main stream, and
+    // nothing in the detection path can reach it. That separation is the
+    // whole reason footage is safe to write again: a detector that falls
+    // behind, or a face pass that throws, costs frames and never footage.
+    //
+    // Built even when recording is off, because the recorder is also the only
+    // thing that knows how to prune. Switching recording off used to strand
+    // the existing footage on the disk with nothing left running that could
+    // delete it; now it drains.
+    const recordStream = pickRecordStream(this.opts.streams);
+    if (recordStream) {
+      log.info(
+        this.opts.record.enabled
+          ? `[cam:${config.id}] record stream: ${redact(recordStream.url)}`
+          : `[cam:${config.id}] not recording; existing footage will still be pruned`,
+      );
+      this.recorder = new Recorder({
+        cameraId: config.id,
+        url: recordStream.url,
+        config: this.opts.record,
+        dataDir: this.opts.record.dir ?? this.opts.dataDir,
+        ffmpegPath: this.opts.ffmpegPath,
+        log,
+        transport: recordStream.transport,
+        timeoutFlag: this.opts.timeoutFlag,
+        onSegment: (segment) => this.emit('segment', { cameraId: config.id, segment }),
+      });
+      await this.recorder.start();
+    }
 
     this.idleTimer = setInterval(() => this.tickTracker(), IDLE_TICK_MS);
     this.idleTimer.unref();
@@ -372,6 +411,7 @@ export class CameraWorker extends EventEmitter {
       this.emit('event', { event, kind });
     }
     this.detectFfmpeg?.stop();
+    await this.recorder?.stop();
     this.setStatus('offline', 'stopped');
   }
 
@@ -386,6 +426,16 @@ export class CameraWorker extends EventEmitter {
  *
  *  A camera that only publishes one stream still has to work, so an explicit
  *  flag wins, then a name heuristic, then simply the first stream. */
+function pickRecordStream(streams: StreamSpec[]): StreamSpec | undefined {
+  const flagged = streams.find((s) => s.record);
+  if (flagged) return flagged;
+  // The opposite heuristic to detection: footage wants the best picture
+  // available, where inference wants the cheapest.
+  const byName = streams.find((s) => /main|high|first/i.test(s.name));
+  if (byName) return byName;
+  return streams[0];
+}
+
 function pickStream(streams: StreamSpec[]): StreamSpec | undefined {
   const flagged = streams.find((s) => s.detect);
   if (flagged) return flagged;

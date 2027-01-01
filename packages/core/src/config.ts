@@ -496,5 +496,6 @@ export function resolveCameraConfig(config: MagpieConfig, camera: CameraConfig) 
   return {
     motion: { ...config.motion, ...stripUndefined(camera.motion ?? {}) },
     detect: { ...config.detect, ...stripUndefined(camera.detect ?? {}) },
+    record: { ...config.record, ...stripUndefined(camera.record ?? {}) },
   };
 }

@@ -47,6 +47,8 @@ export interface CameraConfig {
   options?: Record<string, unknown>;
   motion?: Partial<MotionConfig>;
   detect?: Partial<DetectConfig>;
+  /** Per-camera recording, merged over the global record config. */
+  record?: Partial<RecordConfig>;
   zones?: Zone[];
 }
 
@@ -56,6 +58,42 @@ export interface UpdateConfig {
   /** Where the published version is read from. Points at this project's own
    *  add-on manifest; change it if you host your own build. */
   manifestUrl: string;
+}
+
+export interface RecordConfig {
+  enabled: boolean;
+  /** Keep every second of footage for this many days, events or not. */
+  retainDays: number;
+  /** Keep footage that overlaps a detection event for this many days. The
+   *  second clock: cheap long-term retention of the moments that mattered,
+   *  short retention of everything else. */
+  retainEventDays: number;
+  /** Length of each segment on disk, seconds. */
+  segmentSeconds: number;
+  /** Seconds of footage before and after an event to include in its clip. */
+  preCapture: number;
+  postCapture: number;
+  /**
+   * Stop recording while the disk has less than this much room, in GB.
+   *
+   * The reason recording was removed in 2.0, and the reason it is safe to
+   * have back. The old recorder retained by age alone, so two channels at
+   * about 4 GB an hour filled a 500 GB share in under a week, and then
+   * every write failed with ENOSPC — including the snapshots and the face
+   * crops, which have nothing to do with recording. Footage is the least
+   * important thing Magpie writes, so it is the thing that yields.
+   *
+   * Age retention still applies. This is the floor underneath it, for when
+   * the footage arrives faster than the days tick by.
+   */
+  minFreeGb: number;
+  /**
+   * Where footage goes, when it should not go in dataDir.
+   *
+   * Recording is the one thing here that is measured in hundreds of
+   * gigabytes, and the box Magpie runs on rarely has them. A NAS does.
+   */
+  dir?: string;
 }
 
 export interface MagpieConfig {
@@ -75,6 +113,7 @@ export interface MagpieConfig {
    *  NFS, and a database that is corrupted by a network hiccup takes every
    *  event with it. So the two can be separated. */
   databaseDir?: string;
+  record: RecordConfig;
   motion: MotionConfig;
   detect: DetectConfig;
   events: EventsConfig;
@@ -89,6 +128,15 @@ export const DEFAULT_CONFIG: MagpieConfig = {
   dataDir: './data',
   ffmpegPath: 'ffmpeg',
   logLevel: 'info',
+  record: {
+    enabled: false,
+    retainDays: 7,
+    retainEventDays: 30,
+    segmentSeconds: 60,
+    preCapture: 10,
+    postCapture: 10,
+    minFreeGb: 25,
+  },
   updates: {
     enabled: true,
     manifestUrl: 'https://raw.githubusercontent.com/sevenoways/magpie/main/addon/config.yaml',

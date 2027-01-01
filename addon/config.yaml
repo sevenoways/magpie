@@ -71,6 +71,23 @@ options:
   # person rather than that a person builds a list including visitors and
   # passers-by who never agreed to be in it.
   face_recognition: false
+  # Recording, off by default. Magpie was built to sit on top of an NVR that
+  # already records, and 2.0 removed recording because a second copy of the
+  # footage filled a 500 GB share in under a week and then broke everything
+  # else Magpie writes. It is safe to switch on now because recording stops
+  # itself before the disk is full, but it is still hundreds of gigabytes a
+  # week: point recording_dir at somewhere that has them, such as a NAS.
+  recording: false
+  # Where footage goes. Empty means data_dir, which on this machine is
+  # usually far too small for it.
+  recording_dir: ""
+  # Days of footage to keep. Footage overlapping an event is kept for
+  # retain_event_days instead, so the moments that mattered outlive the rest.
+  recording_retain_days: 7
+  # Recording stops while the disk has less than this much room, and resumes
+  # on its own when there is room again. Footage yields first because it is
+  # the only thing here that comes back on its own, simply by waiting.
+  recording_min_free_gb: 25
   # How many unnamed faces to keep. Here rather than only in config.yaml for
   # the same reason as retention: it is a disk budget — the crop and the wider
   # scene are both kept per face — and it is worth raising before scanning
@@ -135,4 +152,8 @@ schema:
   camera_sensors: str?
   heap_mb: int(0,4096)
   notification_snapshots: bool
+  recording: bool
+  recording_dir: str?
+  recording_retain_days: int(1,365)
+  recording_min_free_gb: int(1,10000)
   debug_face_crops: bool

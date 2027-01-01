@@ -16,6 +16,7 @@ import { letterbox, decodeYolo, nonMaxSuppression } from '../plugins/detect-onnx
 import { buildStreams } from '../plugins/camera-rtsp/dist/index.js';
 import { redactOptions } from '../packages/core/dist/api.js';
 import { mergeLayers, localConfigPath } from '../packages/core/dist/config.js';
+import { roomAction } from '../packages/pipeline/dist/recorder.js';
 import { DEFAULT_CONFIG } from '../packages/sdk/dist/config.js';
 
 const SQUARE = [
@@ -661,10 +662,38 @@ test('Magpie does not detect on the sub stream unless it is told to', () => {
   assert.equal(DEFAULT_CONFIG.detect.enabled, false);
 });
 
-test('there is no recording configuration left to turn on', () => {
-  assert.equal('record' in DEFAULT_CONFIG, false);
+// Recording came back in 2.15.0. These replace a test that asserted it was
+// gone: that assertion was right for 2.0 and is now wrong on purpose, so the
+// conditions that made removal necessary are pinned here instead.
+
+test('recording exists again, and is off until somebody asks for it', () => {
+  assert.equal(typeof DEFAULT_CONFIG.record, 'object');
+  // The default matters more than it looks. Magpie sits on top of an NVR
+  // that already records; a default of true would silently start writing
+  // hundreds of gigabytes a week on every upgrade.
+  assert.equal(DEFAULT_CONFIG.record.enabled, false);
   assert.equal(typeof DEFAULT_CONFIG.events.retainDays, 'number');
   assert.ok(DEFAULT_CONFIG.events.retainDays > 0);
+});
+
+test('recording has a free-space floor, not just a calendar', () => {
+  // The reason 2.0 had to remove it: retention by age alone cannot stop a
+  // disk filling, because the calendar does not care how fast the footage
+  // arrives. Two channels at ~4 GB an hour filled a 500 GB share in under a
+  // week, and then every write failed with ENOSPC, snapshots and face crops
+  // included. A floor is what makes recording safe to ship again.
+  assert.ok(DEFAULT_CONFIG.record.minFreeGb > 0, 'a floor exists');
+  assert.ok(DEFAULT_CONFIG.record.retainDays > 0, 'and the calendar still runs');
+});
+
+test('event footage outlives ordinary footage', () => {
+  // Two clocks. If these were equal there would be no point keeping the
+  // event windows at all, and the moments worth keeping would expire with
+  // the footage of an empty driveway.
+  assert.ok(
+    DEFAULT_CONFIG.record.retainEventDays > DEFAULT_CONFIG.record.retainDays,
+    'the long clock is longer than the short one',
+  );
 });
 
 test('an event carries no clip, because nothing cuts one', () => {
@@ -686,3 +715,51 @@ function emptyEventShape() {
     hasSnapshot: false,
   };
 }
+
+// The free-space floor. This is the mechanism that makes recording safe to
+// ship again after 2.0 removed it for filling a 500 GB share and breaking
+// every other write with ENOSPC, so each way it could fail is pinned here.
+
+const GB = 1_000_000_000;
+
+test('plenty of room means nothing happens', () => {
+  assert.equal(roomAction({ free: 400 * GB, floorBytes: 25 * GB, paused: false, canDelete: true }), 'ok');
+});
+
+test('under the floor with footage to spare deletes footage', () => {
+  assert.equal(roomAction({ free: 5 * GB, floorBytes: 25 * GB, paused: false, canDelete: true }), 'prune');
+});
+
+test('under the floor with nothing left to delete stops recording', () => {
+  // Something other than Magpie's footage is filling the disk. Recording
+  // yields anyway: it is the only thing here that comes back on its own.
+  assert.equal(roomAction({ free: 1 * GB, floorBytes: 25 * GB, paused: false, canDelete: false }), 'stop');
+});
+
+test('already stopped does not stop again', () => {
+  // Otherwise every check writes the same alarming line and restarts nothing.
+  assert.equal(roomAction({ free: 1 * GB, floorBytes: 25 * GB, paused: true, canDelete: false }), 'ok');
+});
+
+test('room returning resumes recording by itself', () => {
+  assert.equal(roomAction({ free: 400 * GB, floorBytes: 25 * GB, paused: true, canDelete: true }), 'resume');
+});
+
+test('a disk that will not say is not treated as a full one', () => {
+  // A NAS that has gone away answers nothing. Pausing on a failed stat would
+  // stop recording every time the share hiccups.
+  assert.equal(roomAction({ free: undefined, floorBytes: 25 * GB, paused: false, canDelete: true }), 'ok');
+  // And it does not resume on no information either.
+  assert.equal(roomAction({ free: undefined, floorBytes: 25 * GB, paused: true, canDelete: true }), 'ok');
+});
+
+test('a floor of zero turns the whole check off', () => {
+  // Someone who wants Magpie to fill the disk may have it fill the disk.
+  assert.equal(roomAction({ free: 0, floorBytes: 0, paused: false, canDelete: false }), 'ok');
+});
+
+test('exactly at the floor counts as room', () => {
+  // Off-by-one here means a disk sitting precisely on the boundary flaps
+  // between stopped and recording on every check.
+  assert.equal(roomAction({ free: 25 * GB, floorBytes: 25 * GB, paused: false, canDelete: true }), 'ok');
+});

@@ -180,6 +180,42 @@ export class CameraManager {
     setTimeout(() => void this.runRetention(), 30_000).unref();
   }
 
+  /**
+   * Delete footage that has outlived its retention.
+   *
+   * Two clocks, as configured: a short one for all footage, and a longer one
+   * for footage that overlaps an event. That is the cheap way to keep the
+   * moments that mattered for a month while keeping everything else for a
+   * few days.
+   */
+  private async sweepRetention(): Promise<void> {
+    const { store, log } = this.opts;
+    const recorders = [...this.workers.values()]
+      .map((worker) => worker.recording)
+      .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec));
+    if (!recorders.length) return;
+
+    // The windows are the same for every camera, so they are built once.
+    // An event's footage is its span plus the capture padding either side,
+    // which is what a clip of it would need.
+    const record = this.opts.config.record;
+    const since = Date.now() - record.retainEventDays * 86_400_000;
+    const windows = store
+      .queryEvents({ since, limit: 100_000 })
+      .map((event) => ({
+        from: event.startedAt - record.preCapture * 1000,
+        to: (event.endedAt ?? event.startedAt) + record.postCapture * 1000,
+      }));
+
+    for (const recorder of recorders) {
+      try {
+        await recorder.enforceRetention(windows);
+      } catch (err) {
+        log.warn(`retention failed: ${(err as Error).message}`);
+      }
+    }
+  }
+
   private async startCamera(camera: CameraConfig): Promise<void> {
     const { config, log, plugins } = this.opts;
 
@@ -199,6 +235,7 @@ export class CameraManager {
       streams,
       motion: resolved.motion,
       detect: resolved.detect,
+      record: resolved.record ?? config.record,
       dataDir: config.dataDir,
       ffmpegPath: config.ffmpegPath,
       log,
@@ -372,6 +409,11 @@ export class CameraManager {
       await rm(snapshot, { force: true }).catch(() => undefined);
     }
     if (expired.length) log.info(`retention removed ${expired.length} expired event(s)`);
+
+    // Footage too, on the same clock. Note the order: events are pruned
+    // first, so footage whose event has just expired loses the long
+    // retention in the same pass rather than an hour later.
+    await this.sweepRetention();
   }
 
   async stopAll(): Promise<void> {

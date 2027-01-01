@@ -196,6 +196,23 @@ async function main(): Promise<void> {
   // switching on from the phone you are being notified on, and config.yaml
   // is not reachable from there. Off unless explicitly on, because it is
   // the setting that decides whether images go through the broker at all.
+  // Recording, from the add-on options. Off unless asked for: Magpie is
+  // built to sit on an NVR that already records, and writing a second copy
+  // of the footage is what 2.0 removed.
+  if (process.env.MAGPIE_RECORDING === 'true') {
+    config.record.enabled = true;
+    const dir = process.env.MAGPIE_RECORDING_DIR;
+    if (dir) config.record.dir = dir;
+    const days = Number(process.env.MAGPIE_RECORDING_RETAIN_DAYS);
+    if (Number.isFinite(days) && days > 0) config.record.retainDays = days;
+    const free = Number(process.env.MAGPIE_RECORDING_MIN_FREE_GB);
+    if (Number.isFinite(free) && free > 0) config.record.minFreeGb = free;
+    logger.info(
+      `recording to ${config.record.dir ?? config.dataDir}: ` +
+        `${config.record.retainDays} day(s), stopping below ${config.record.minFreeGb} GB free`,
+    );
+  }
+
   const snapshots = process.env.MAGPIE_NOTIFICATION_SNAPSHOTS;
   if (snapshots === 'true') {
     config.plugins['mqtt-ha'] = {
