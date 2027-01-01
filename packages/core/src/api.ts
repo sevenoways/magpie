@@ -9,7 +9,7 @@ import type { EventBus } from './bus.js';
 import type { EventStore } from './store.js';
 import type { CameraManager } from './manager.js';
 import type { PluginManager } from './plugins.js';
-import { addCamera, removeCamera, saveZones } from './config.js';
+import { addCamera, removeCamera, saveCameraName, saveZones } from './config.js';
 import { VERSION } from './version.js';
 import {
   assessCleanup,
@@ -223,6 +223,9 @@ export class ApiServer {
     if ((match = /^\/api\/cameras\/([^/]+)$/.exec(route)) && req.method === 'DELETE') {
       return this.deleteCamera(match[1]!, res);
     }
+    if ((match = /^\/api\/cameras\/([^/]+)\/name$/.exec(route)) && req.method === 'POST') {
+      return this.saveCameraName(match[1]!, req, res);
+    }
     if ((match = /^\/api\/cameras\/([^/]+)\/zones$/.exec(route)) && req.method === 'POST') {
       return this.saveZones(match[1]!, req, res);
     }
@@ -411,6 +414,61 @@ export class ApiServer {
    *
    *  Writing them to the YAML rather than a database keeps the config the
    *  single source of truth: what you see in the file is what the system runs. */
+  /**
+   * Rename a camera, everywhere the name is read.
+   *
+   * The id is untouched on purpose: it is the snapshot folder, the MQTT topic
+   * and the foreign key on every stored event, so renaming it would orphan
+   * the lot. Only the label changes, which is the thing anybody actually
+   * wanted changed.
+   */
+  private async saveCameraName(
+    cameraId: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const camera = this.opts.config.cameras.find((c) => c.id === cameraId);
+    if (!camera) {
+      sendJson(res, 404, { error: 'no such camera' });
+      return;
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      sendJson(res, 400, { error: 'body must be JSON' });
+      return;
+    }
+    const name = (body as { name?: unknown })?.name;
+    if (typeof name !== 'string' || !name.trim()) {
+      sendJson(res, 400, { error: 'expected { name: "..." }' });
+      return;
+    }
+
+    let saved;
+    try {
+      saved = await saveCameraName(this.opts.configFile, cameraId, name);
+    } catch (err) {
+      // Written first, then applied. The opposite order is how you get a
+      // dashboard showing a name that the next restart throws away.
+      sendJson(res, 400, { error: (err as Error).message });
+      return;
+    }
+
+    const was = camera.name;
+    camera.name = name.trim();
+    this.opts.log.info(`camera ${cameraId} renamed from "${was}" to "${camera.name}"`);
+
+    // So Home Assistant renames too. The MQTT bridge names its device after
+    // the camera, and Home Assistant only learns a new name when discovery is
+    // published again — without this the dashboard would say one thing and
+    // every notification another.
+    this.opts.bus.emit('camera.renamed', { cameraId, name: camera.name });
+
+    sendJson(res, 200, { status: 200, name: camera.name, file: saved.file, shadowed: saved.shadowed });
+  }
+
   private async saveZones(
     cameraId: string,
     req: http.IncomingMessage,

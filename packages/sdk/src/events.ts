@@ -88,8 +88,15 @@ export interface FaceSighting {
 /** Everything the core can emit. Plugins and the web UI both subscribe to this
  *  single typed bus, so there is exactly one place to look when wiring a new
  *  integration. */
+export interface CameraRenamedEvent {
+  cameraId: string;
+  name: string;
+}
+
 export interface MagpieEvents {
   'camera.state': CameraStateEvent;
+  /** A camera's display name changed. The id never does. */
+  'camera.renamed': CameraRenamedEvent;
   'camera.motion': MotionEvent;
   'detection.raw': { cameraId: string; results: ObjectDetectionResult[]; at: number };
   'event.new': DetectionEvent;

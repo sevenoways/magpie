@@ -111,13 +111,15 @@ class MqttHaPlugin implements MagpiePlugin {
     this.client.on('error', (err) => host.log.warn(`broker error: ${String(err)}`));
     this.client.on('close', () => host.log.debug('broker connection closed'));
 
-    host.on('devices.changed', () => {
-      this.devices = host.config.cameras.map((camera) => ({
-        id: camera.id,
-        name: camera.name,
-        interfaces: [DeviceInterface.VideoCamera, DeviceInterface.MotionSensor],
-      }));
-      this.publishDiscovery();
+    host.on('devices.changed', () => this.reannounce(host));
+
+    // A rename has to reach Home Assistant, or the dashboard says one thing
+    // and every notification says another. Home Assistant learns a device's
+    // name only from discovery, so the only way to rename it is to say it
+    // again. The entity ids are keyed on the camera id and do not move.
+    host.on('camera.renamed', ({ cameraId, name }) => {
+      host.log.info(`renaming ${cameraId} to "${name}" in Home Assistant`);
+      this.reannounce(host);
     });
 
     host.on('camera.motion', (payload) => {
@@ -227,6 +229,16 @@ class MqttHaPlugin implements MagpiePlugin {
    * Each camera becomes one HA device with several entities beneath it, so the
    * HA UI groups them sensibly instead of scattering twenty loose sensors.
    */
+  /** Rebuild the device list from the config and say it all again. */
+  private reannounce(host: { config: { cameras: Array<{ id: string; name: string }> } }): void {
+    this.devices = host.config.cameras.map((camera) => ({
+      id: camera.id,
+      name: camera.name,
+      interfaces: [DeviceInterface.VideoCamera, DeviceInterface.MotionSensor],
+    }));
+    this.publishDiscovery();
+  }
+
   private publishDiscovery(): void {
     const availability = `${this.prefix}/availability`;
 

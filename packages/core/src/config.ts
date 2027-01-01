@@ -235,6 +235,59 @@ export async function saveZones(
   throw new Error(`camera "${cameraId}" is not declared in ${absolute} or ${localPath}`);
 }
 
+/**
+ * Give a camera a name people recognise.
+ *
+ * Only the name. The id stays, because it is the folder snapshots live in,
+ * the MQTT topic, and the foreign key on every event ever recorded; changing
+ * it would orphan all three. So "rln8-410-ch1" keeps being what Magpie calls
+ * it internally while "Front door" is what everyone reads.
+ *
+ * Written to whichever file actually declares the camera, on the same
+ * reasoning as saveZones: writing to the main file a value the local file
+ * overrides produces a rename that appears to work and changes nothing.
+ */
+export async function saveCameraName(
+  mainFile: string,
+  cameraId: string,
+  name: string,
+): Promise<ZoneSaveResult> {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('a camera name cannot be empty');
+  if (trimmed.length > 64) throw new Error('a camera name must be 64 characters or fewer');
+
+  const absolute = path.resolve(mainFile);
+  const localPath = localConfigPath(absolute);
+
+  const mainDoc = await readYamlDocument(absolute);
+  const mainIndex = mainDoc ? cameraIndex(mainDoc, cameraId) : -1;
+  if (mainDoc && mainIndex !== -1) {
+    mainDoc.setIn(['cameras', mainIndex, 'name'], trimmed);
+    await writeFile(absolute, mainDoc.toString({ lineWidth: 100 }), 'utf8');
+    const local = await readYamlMapping(localPath).catch(() => undefined);
+    return { file: absolute, shadowed: localDeclaresName(local, cameraId) };
+  }
+
+  const localDoc = await readYamlDocument(localPath);
+  const localIndex = localDoc ? cameraIndex(localDoc, cameraId) : -1;
+  if (localDoc && localIndex !== -1) {
+    localDoc.setIn(['cameras', localIndex, 'name'], trimmed);
+    await writeFile(localPath, localDoc.toString({ lineWidth: 100 }), 'utf8');
+    return { file: localPath, shadowed: false };
+  }
+
+  throw new Error(`camera "${cameraId}" is not declared in ${absolute} or ${localPath}`);
+}
+
+function localDeclaresName(local: Record<string, unknown> | undefined, cameraId: string): boolean {
+  if (!local || !Array.isArray(local.cameras)) return false;
+  return local.cameras.some(
+    (camera) =>
+      camera && typeof camera === 'object' && (camera as { id?: string }).id === cameraId &&
+      (camera as { name?: unknown }).name !== undefined,
+  );
+}
+
 export interface AddCameraResult {
   /** The tracked file the camera was written to. */
   file: string;

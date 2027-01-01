@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { loadConfig } from '../packages/core/dist/config.js';
+import { loadConfig, saveCameraName } from '../packages/core/dist/config.js';
 import { DEFAULT_CONFIG } from '../packages/sdk/dist/config.js';
 
 async function configFrom(yaml) {
@@ -57,4 +57,45 @@ test('a config with no record block at all gets the defaults', async () => {
   assert.deepEqual(config.record, DEFAULT_CONFIG.record);
   // And recording stays off, which is the default that matters.
   assert.equal(config.record.enabled, false);
+});
+
+// Renaming. The id must survive it: it is the snapshot folder, the MQTT
+// topic and the key on every stored event, so a rename that touched it
+// would orphan all three.
+
+test('renaming changes the name and leaves the id alone', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'magpie-rename-'));
+  const file = path.join(dir, 'config.yaml');
+  await writeFile(file, 'cameras:\n  - id: rln8-410-ch1\n    name: RLN8-410 channel 1\n    options:\n      main: rtsp://h/Preview_01_main\n', 'utf8');
+
+  const saved = await saveCameraName(file, 'rln8-410-ch1', 'Front door');
+  assert.equal(saved.file, file);
+
+  const again = await loadConfig(file);
+  const config = again.config ?? again;
+  assert.equal(config.cameras[0].name, 'Front door');
+  assert.equal(config.cameras[0].id, 'rln8-410-ch1');
+  // And nothing else about the camera was disturbed.
+  assert.equal(config.cameras[0].options.main, 'rtsp://h/Preview_01_main');
+});
+
+test('a name is trimmed, and an empty one is refused', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'magpie-rename-'));
+  const file = path.join(dir, 'config.yaml');
+  await writeFile(file, 'cameras:\n  - id: cam\n    name: Old\n', 'utf8');
+
+  await saveCameraName(file, 'cam', '  Back garden  ');
+  const loaded = await loadConfig(file);
+  assert.equal((loaded.config ?? loaded).cameras[0].name, 'Back garden');
+
+  // Whitespace only is empty. A camera with a blank label is a row nobody
+  // can identify in a list of rows.
+  await assert.rejects(() => saveCameraName(file, 'cam', '   '), /cannot be empty/);
+});
+
+test('renaming a camera that is not there says so', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'magpie-rename-'));
+  const file = path.join(dir, 'config.yaml');
+  await writeFile(file, 'cameras:\n  - id: cam\n', 'utf8');
+  await assert.rejects(() => saveCameraName(file, 'nope', 'Whatever'), /not declared/);
 });

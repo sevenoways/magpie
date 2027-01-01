@@ -237,6 +237,19 @@ export const api = {
       throw new Error(`could not save zones: ${response.status} ${detail}`);
     }
   },
+  /** Rename a camera. Only the label: the id stays, because it is the
+   *  snapshot folder, the MQTT topic and the key on every stored event. */
+  renameCamera: async (cameraId: string, name: string): Promise<void> => {
+    const response = await fetch(apiUrl(`/api/cameras/${cameraId}/name`), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not rename camera: ${response.status}`);
+    }
+  },
   /** Ask one address what cameras it has. The reply carries no password,
    *  even though the request did. */
   removeCamera: async (cameraId: string): Promise<void> => {
