@@ -9,25 +9,7 @@ at the time.
 
 ## 3.1.0
 
-### Added
-
-- **Rename a camera.** There is a Rename button beside each camera in
-  Configured cameras. Cameras arrive named after the NVR that found them —
-  "RLN8-410 channel 1" — which is accurate and tells you nothing about which
-  door it points at.
-
-  The new name reaches everywhere the old one did: the dashboard, the events
-  list, and Home Assistant, where the MQTT bridge re-announces the device so
-  its entities pick up the friendly name. No restart.
-
-  The id is deliberately left alone, and is shown under the name so it is
-  obvious that it did not change. `rln8-410-ch1` is the folder snapshots are
-  written to, the MQTT topic everything is published on, and the key on every
-  event ever stored — renaming it would orphan all three.
-
-  It is written to whichever config file actually declares the camera, on the
-  same reasoning as zones: writing a value to the main file that the local
-  file overrides is a rename that appears to work and changes nothing.
+- Let a camera be called what it is
 
 ## 3.0.1
 
