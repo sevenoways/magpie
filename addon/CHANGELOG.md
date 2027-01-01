@@ -7,6 +7,39 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.6.0
+
+### Fixed
+
+- **A plate is no longer announced on the strength of one frame.** Found by
+  running the reader over a real frame of the drive rather than waiting for
+  a car: a parked Toyota reading `151-LH-4060` came back as `151LH406` with
+  0.58 confidence on its weakest character. Every character it emitted was
+  confident. The model had *dropped* the last one rather than misread it,
+  and eight sure characters out of nine look exactly like a good read, so
+  the worst-character floor could not catch it. `151LH406` is a plate that
+  belongs to nobody, and Magpie would have offered it to you to name.
+
+  Re-cropping the same plate gave `151LH406`, then `151LH400`. That
+  disagreement is the signal: a plate that is really there reads the same
+  way twice, and a guess does not. Magpie now publishes a plate only once
+  two frames of the same event have read it identically, and frames below
+  the confidence floor are not counted — two readings agreeing at 12% agree
+  about noise.
+
+  The cost is recall on a car that passes in a single legible keyframe. That
+  is the right way round: no plate is a gap, a wrong plate is a wrong name
+  on somebody's car. Set `plateAgreement: 1` in the plugin's config to
+  restore the old behaviour.
+
+- An event that arrives carrying its own bounding box is now read from
+  several frames rather than one. Placements were only built for events
+  that came without a box, so with the rule above such an event could never
+  agree with itself and would never produce a plate at all.
+
+- A debug line on a vehicle event said "no face on that frame", which sends
+  you debugging the wrong half of the plugin.
+
 ## 3.5.0
 
 - Make the dashboard usable on a phone

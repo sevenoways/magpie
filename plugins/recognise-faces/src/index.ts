@@ -36,7 +36,12 @@ import {
 } from './locate.js';
 import { WarmFrames, type WarmFrame } from './warm.js';
 import { PlateReader } from './plateReader.js';
-import { betterReading, type PlateReading } from './plates.js';
+import {
+  PLATE_AGREEMENT,
+  agreedReading,
+  agreementProgress,
+  type PlateReading,
+} from './plates.js';
 import { PlateGallery, tidyName } from './plateGallery.js';
 import { zoneVerdict } from './zones.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
@@ -132,6 +137,12 @@ interface FaceSettings {
   plateMinScore?: number;
   /** Lowest character confidence to report a reading at all. */
   plateMinConfidence?: number;
+  /**
+   * How many frames of one event must read the same plate before Magpie
+   * says so. 1 restores the pre-3.6.0 behaviour of believing a single
+   * frame; see agreedReading for why 2 is the default.
+   */
+  plateAgreement?: number;
 }
 
 interface UnknownFace {
@@ -330,8 +341,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private warm?: WarmFrames;
   private plates?: PlateReader;
   private plateNames?: PlateGallery;
-  /** The best reading of each event so far, so a second look can improve it. */
-  private readings = new Map<string, PlateReading>();
+  /** Every plate reading taken during an event, so frames can be compared. */
+  private readings = new Map<string, PlateReading[]>();
+  /** Events whose plate has been announced, so it is announced only once. */
+  private announced = new Set<string>();
   /** Person events whose footage has not been written yet. */
 
   async onLoad(host: PluginHost): Promise<void> {
@@ -412,7 +425,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
 
     // Snapshots, not frames: one look per event is enough to learn who it was.
     this.unsubscribe.push(
-      host.on('event.end', ({ id }) => this.readings.delete(id)),
+      host.on('event.end', ({ id }) => {
+        this.readings.delete(id);
+        this.announced.delete(id);
+      }),
     );
     this.unsubscribe.push(
       host.on('event.new', (event) => {
@@ -720,9 +736,24 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     //
     // Stops at the first frame that yields a face, so the common case still
     // costs one crop and one pass.
-    const tries = placements.length
+    let tries: Array<{ box: BoundingBox; frame: WarmFrame | undefined; score: number }> =
+      placements.length
       ? placements
       : [{ box, frame: warm, score: 0 }];
+
+    // A plate has to be read the same way twice before Magpie will say it,
+    // so one frame is not a reduced chance of a plate — it is no chance at
+    // all. Placements are only built when the event arrived without a box;
+    // an event that brought its own would otherwise be handed a single
+    // frame and could never agree with itself. Same box, several frames:
+    // the car has not moved much, and the plate is legible in some of them
+    // and not others, which is the whole point.
+    if (event.label !== 'person' && this.plates && tries.length < 2) {
+      const frames = this.warm?.nearestMany(event.cameraId, event.startedAt, LOCATE_FRAMES) ?? [];
+      if (frames.length > 1) {
+        tries = frames.slice(0, LOCATE_TRIES).map((frame) => ({ box, frame, score: 0 }));
+      }
+    }
     for (let i = 0; i < tries.length; i += 1) {
       const attempt = tries[i]!;
       const got =
@@ -733,8 +764,13 @@ class FaceRecognitionPlugin implements MagpiePlugin {
             : false;
       if (got) return;
       if (i + 1 < tries.length) {
+        // Named for what was being looked for, because "no face" on a car
+        // event is the kind of log line that sends somebody debugging the
+        // wrong half of this plugin.
+        const sought = event.label === 'person' ? 'face' : 'plate';
         this.host.log.debug(
-          `no face on that frame for ${event.id}; trying the next of ${tries.length} placement(s)`,
+          `no ${sought} from that frame for ${event.id}; ` +
+            `trying the next of ${tries.length} placement(s)`,
         );
       }
     }
@@ -782,9 +818,14 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     }
 
     const floor = this.settings.plateMinConfidence ?? 0.4;
-    const held = this.readings.get(event.id);
-    if (!betterReading(reading, held)) return false;
-    this.readings.set(event.id, reading);
+    const needed = Math.max(1, Math.round(this.settings.plateAgreement ?? PLATE_AGREEMENT));
+
+    // Every reading is kept, not just the best one: agreement between
+    // frames is the evidence, and only comparing against the best so far
+    // throws away the frame that would have disagreed.
+    const seen = this.readings.get(event.id) ?? [];
+    seen.push(reading);
+    this.readings.set(event.id, seen);
 
     host.log.info(
       `plate on ${event.cameraId}: ${reading.text} ` +
@@ -792,31 +833,40 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         `plate found at ${Math.round(reading.found * 100)}%)`,
     );
 
-    if (reading.confidence < floor) {
-      // Kept but not announced. A reading Magpie does not believe is still
-      // worth having in the log when somebody asks what came up the drive,
-      // and is not worth putting on a notification as though it were a fact.
-      host.log.debug(`not announcing ${reading.text}: below the ${floor} confidence floor`);
+    // Announced once per event. Later frames still go into the record above,
+    // so the log shows every look Magpie had at the car.
+    if (this.announced.has(event.id)) return true;
+
+    const agreed = agreedReading(seen, floor, needed);
+    if (!agreed) {
+      const progress = agreementProgress(seen, floor);
+      host.log.debug(
+        progress
+          ? `holding ${progress.text}: read ${progress.seen} time(s), ` +
+            `${needed} needed before Magpie will call it that`
+          : `not announcing ${reading.text}: below the ${floor} confidence floor`,
+      );
       return false;
     }
+    this.announced.add(event.id);
 
     // Recorded before it is announced, so the gallery knows about a plate
     // the moment it is first seen — you cannot name one that was never
     // written down, and the first sighting is usually the one worth naming.
     const name = await this.plateNames
-      ?.seen(reading.text, reading.confidence, frame.at)
+      ?.seen(agreed.text, agreed.confidence, frame.at)
       .catch((err: Error) => {
-        host.log.warn(`could not record plate ${reading.text}: ${err.message}`);
+        host.log.warn(`could not record plate ${agreed.text}: ${err.message}`);
         return undefined;
       });
 
-    if (name) host.log.info(`${reading.text} is ${name}`);
+    if (name) host.log.info(`${agreed.text} is ${name}`);
 
     host.emit('plate.read', {
       cameraId: event.cameraId,
       eventId: event.id,
-      text: reading.text,
-      confidence: reading.confidence,
+      text: agreed.text,
+      confidence: agreed.confidence,
       name,
       at: frame.at,
     });

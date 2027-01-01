@@ -145,3 +145,77 @@ export function betterReading(candidate: PlateReading, held: PlateReading | unde
   }
   return candidate.confidence > held.confidence;
 }
+
+/** How many frames must agree before a plate is treated as fact. */
+export const PLATE_AGREEMENT = 2;
+
+/**
+ * The reading this event is willing to stand behind, if there is one.
+ *
+ * A plate is published only once two separate frames have read it the same
+ * way. This exists because of a measured failure, not a theory: a parked
+ * Toyota reading `151-LH-4060` came back as "151LH406" with every character
+ * it emitted confident — 0.58 on its weakest — because the model had
+ * dropped the trailing character rather than misread it. Eight sure
+ * characters out of nine look exactly like a good read, so the
+ * worst-character floor cannot catch it, and `151LH406` is a plate that
+ * belongs to nobody.
+ *
+ * Re-cropping the same plate produced "151LH406" and then "151LH400", and
+ * that disagreement is the signal: a plate that is really there reads the
+ * same way twice, and a guess does not. Frames of one event are nearly
+ * free, so this costs a little recall on cars that pass in a single
+ * keyframe and buys back the one failure that matters — a confident wrong
+ * name attached to somebody's car.
+ *
+ * Readings below the floor are not counted at all: two readings agreeing at
+ * 12% confidence agree about noise.
+ */
+export function agreedReading<T extends PlateReading>(
+  readings: readonly T[],
+  floor: number,
+  needed = PLATE_AGREEMENT,
+): T | undefined {
+  const byText = new Map<string, T[]>();
+  for (const reading of readings) {
+    if (reading.confidence < floor) continue;
+    const seen = byText.get(reading.text);
+    if (seen) seen.push(reading);
+    else byText.set(reading.text, [reading]);
+  }
+
+  let best: T | undefined;
+  for (const sightings of byText.values()) {
+    if (sightings.length < needed) continue;
+    // Among frames that agree on the text, keep the clearest view of it.
+    let clearest = sightings[0]!;
+    for (const reading of sightings) {
+      if (betterReading(reading, clearest)) clearest = reading;
+    }
+    if (betterReading(clearest, best)) best = clearest;
+  }
+  return best;
+}
+
+/**
+ * How close the event is to having something to say, for the log.
+ *
+ * Without this a held-back plate looks identical to no plate at all, and
+ * the question "did it see the car and not believe itself, or not see the
+ * car?" is the first one asked when a plate fails to appear.
+ */
+export function agreementProgress(
+  readings: readonly PlateReading[],
+  floor: number,
+): { text: string; seen: number } | undefined {
+  let best: { text: string; seen: number } | undefined;
+  const counts = new Map<string, number>();
+  for (const reading of readings) {
+    if (reading.confidence < floor) continue;
+    const next = (counts.get(reading.text) ?? 0) + 1;
+    counts.set(reading.text, next);
+    if (!best || next > best.seen) best = { text: reading.text, seen: next };
+  }
+  return best;
+}
+

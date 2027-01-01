@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   PLATE_ALPHABET,
   PLATE_SLOTS,
+  agreedReading,
+  agreementProgress,
   bestPlateBox,
   betterReading,
   decodePlate,
@@ -114,4 +116,76 @@ test('the same plate read again only wins by being clearer', () => {
 
 test('the first reading is always kept', () => {
   assert.equal(betterReading({ text: '12D1', confidence: 0.4, perCharacter: [] }, undefined), true);
+});
+
+// ---------- agreement between frames ----------
+//
+// These use the readings measured off a real frame of the drive on
+// 1 January 2027, because the bug they exist to stop was not hypothetical.
+
+const reading = (text, confidence) => ({
+  text,
+  confidence,
+  perCharacter: [...text].map(() => confidence),
+});
+
+test('one confident reading is not enough to publish a plate', () => {
+  // The Toyota: every character it emitted was confident, and the plate was
+  // still wrong, because a character had been dropped rather than misread.
+  const seen = [reading('151LH406', 0.58)];
+  assert.equal(agreedReading(seen, 0.4), undefined);
+});
+
+test('two frames reading the same plate publish it', () => {
+  const seen = [reading('151LH4060', 0.58), reading('151LH4060', 0.61)];
+  const agreed = agreedReading(seen, 0.4);
+  assert.equal(agreed?.text, '151LH4060');
+  // The clearest of the agreeing frames, not the first or the last.
+  assert.equal(agreed?.confidence, 0.61);
+});
+
+test('frames that disagree publish nothing, however confident each is', () => {
+  // Exactly what re-cropping the Toyota produced.
+  const seen = [reading('151LH406', 0.63), reading('151LH400', 0.43)];
+  assert.equal(agreedReading(seen, 0.4), undefined);
+});
+
+test('readings below the floor do not count towards agreement', () => {
+  // The Skoda, read twice the same wrong way. Agreeing about noise is not
+  // evidence, so the floor is applied before the counting, not after.
+  const seen = [reading('262DD471', 0.18), reading('262DD471', 0.2)];
+  assert.equal(agreedReading(seen, 0.4), undefined);
+});
+
+test('a plate still wins once two frames clear the floor', () => {
+  const seen = [
+    reading('262SO476', 0.18),
+    reading('262SO476', 0.55),
+    reading('262SO476', 0.49),
+  ];
+  assert.equal(agreedReading(seen, 0.4)?.text, '262SO476');
+});
+
+test('the agreeing plate wins over a longer one seen only once', () => {
+  const seen = [
+    reading('151LH4060111', 0.9),
+    reading('151LH4060', 0.5),
+    reading('151LH4060', 0.5),
+  ];
+  // betterReading alone would take the longest; agreement outranks it.
+  assert.equal(agreedReading(seen, 0.4)?.text, '151LH4060');
+});
+
+test('needing one frame restores the old behaviour', () => {
+  const seen = [reading('151LH406', 0.58)];
+  assert.equal(agreedReading(seen, 0.4, 1)?.text, '151LH406');
+});
+
+test('progress reports the closest plate so a held read is explainable', () => {
+  const seen = [reading('151LH4060', 0.58), reading('999XX1', 0.7)];
+  const progress = agreementProgress(seen, 0.4);
+  assert.equal(progress?.seen, 1);
+  assert.equal(agreementProgress([], 0.4), undefined);
+  // Noise below the floor is not reported as progress either.
+  assert.equal(agreementProgress([reading('262DD471', 0.18)], 0.4), undefined);
 });
