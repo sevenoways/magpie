@@ -199,6 +199,13 @@ async function main(): Promise<void> {
   // Recording, from the add-on options. Off unless asked for: Magpie is
   // built to sit on an NVR that already records, and writing a second copy
   // of the footage is what 2.0 removed.
+  // Explicitly off, not merely absent: the add-on toggle has to be able to
+  // say no. A config file left over from before 2.0 can carry
+  // `record: {enabled: true}`, and on 3.0.0 that outranked a switch the
+  // user could see was off.
+  if (process.env.MAGPIE_RECORDING === 'false') {
+    config.record.enabled = false;
+  }
   if (process.env.MAGPIE_RECORDING === 'true') {
     config.record.enabled = true;
     const dir = process.env.MAGPIE_RECORDING_DIR;

@@ -90,7 +90,12 @@ export function roomAction(opts: {
   canDelete: boolean;
 }): RoomAction {
   const { free, floorBytes, paused, canDelete } = opts;
-  if (floorBytes <= 0) return 'ok';
+  // Not a number is not a floor. NaN fails every comparison below, so
+  // without this the function falls through to 'stop' and recording stops
+  // on a disk that is nearly empty — which is exactly what 3.0.0 did when a
+  // stale config left minFreeGb undefined. Refusing to record is the worst
+  // possible reading of "I could not work out the limit".
+  if (!Number.isFinite(floorBytes) || floorBytes <= 0) return 'ok';
   if (free === undefined) return 'ok';
   if (free >= floorBytes) return paused ? 'resume' : 'ok';
   if (canDelete) return 'prune';

@@ -422,6 +422,13 @@ function mergeConfig(
     motion: { ...base.motion, ...stripUndefined(override.motion ?? {}) },
     detect: { ...base.detect, ...stripUndefined(override.detect ?? {}) },
     events: { ...base.events, ...stripUndefined(override.events ?? {}) },
+    // Per key, like the blocks above, and for a reason 3.0.0 learned the
+    // hard way: a config file written before a field existed replaces the
+    // whole block and leaves the new field undefined. Here that was
+    // minFreeGb, and an undefined floor stopped recording on a disk with
+    // 536 GB free. Any block spread wholesale is a trap for the next field
+    // added to it.
+    record: { ...base.record, ...stripUndefined(override.record ?? {}) },
     plugins: { ...base.plugins, ...(override.plugins ?? {}) },
     cameras: [],
   };

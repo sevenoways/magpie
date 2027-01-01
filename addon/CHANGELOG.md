@@ -7,6 +7,30 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.0.1
+
+### Fixed
+
+- **Recording stopped itself on a disk with 536 GB free.** Three things
+  lined up, and all three are fixed:
+
+  1. `record` was the one config block spread wholesale rather than merged
+     key by key, so a config file written before 2.0 replaced it entirely
+     and left `minFreeGb` — the free-space floor — undefined. Every block
+     beside it already merged per key; this one was added in 3.0.0 and
+     missed. It now merges like the rest, and a test walks every field of
+     every block to catch the next one.
+  2. An undefined floor became `NaN`, which fails every comparison, so the
+     disk check fell through to "stop recording". A floor that is not a
+     number is now treated as no floor at all: refusing to record is the
+     worst possible reading of "I could not work out the limit".
+  3. The add-on's `recording` switch could turn recording on but not off.
+     A leftover `record: {enabled: true}` in a config file outranked a
+     toggle the user could see was off. The switch now means both.
+
+  Anyone whose config predates 2.0 would have hit this. The old block is
+  still honoured — it just no longer erases what it could not know about.
+
 ## 3.0.0
 
 - Record again, and stop before the disk is full

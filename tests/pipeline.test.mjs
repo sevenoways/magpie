@@ -763,3 +763,20 @@ test('exactly at the floor counts as room', () => {
   // between stopped and recording on every check.
   assert.equal(roomAction({ free: 25 * GB, floorBytes: 25 * GB, paused: false, canDelete: true }), 'ok');
 });
+
+// Regressions from 3.0.0, which stopped recording on a disk with 536 GB
+// free. A config file written before minFreeGb existed replaced the whole
+// record block, leaving the floor undefined; NaN then failed every
+// comparison and fell through to 'stop'.
+
+test('a floor that is not a number is not a floor', () => {
+  assert.equal(roomAction({ free: 536 * GB, floorBytes: NaN, paused: false, canDelete: false }), 'ok');
+  assert.equal(roomAction({ free: 536 * GB, floorBytes: undefined, paused: false, canDelete: false }), 'ok');
+  assert.equal(roomAction({ free: 1 * GB, floorBytes: Infinity, paused: false, canDelete: false }), 'ok');
+});
+
+test('an unreadable floor never stops a nearly empty disk', () => {
+  // The specific shape of the 3.0.0 failure: plenty of room, nothing to
+  // delete because nothing had been recorded yet, and a floor of NaN.
+  assert.notEqual(roomAction({ free: 536 * GB, floorBytes: NaN, paused: false, canDelete: false }), 'stop');
+});
