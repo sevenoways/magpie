@@ -9,38 +9,7 @@ at the time.
 
 ## 3.5.0
 
-### Changed
-
-- **The dashboard works on a phone.** Magpie is opened on a phone more than
-  anywhere else — the reason to look at it is that something happened at the
-  door, and the thing in your hand is a phone — and until now there was one
-  breakpoint in the whole stylesheet, at 1040px.
-
-  At 390px the page was laying out 608px wide. The topbar alone caused it:
-  the tabs and the online indicator sat on a single row that could not wrap,
-  so the page scrolled sideways and **Plates and System sat off the right
-  edge**, unreachable without knowing to drag the page across.
-
-  The tabs now wrap onto as many rows as they need, rather than scrolling
-  sideways behind an affordance people miss. Padding, grids and event rows
-  shrink, buttons are at least 34–40px so they can be hit with a thumb, and
-  text inputs are 16px, below which iOS zooms the whole page on focus and
-  leaves it zoomed.
-
-- **The Plates tab looks like the rest of the app.** It shipped in 3.3.0
-  built out of bare headings and paragraphs rather than the panels, counts
-  and rows every other tab uses, which is why it looked unfinished. It now
-  uses the same vocabulary, with the plate itself in the column where other
-  lists put a thumbnail.
-
-### Fixed
-
-- A plate is no longer broken across two lines on a narrow screen. "251KE123"
-  above a stray "4" is unreadable, and a plate read wrong is the one thing
-  that screen must not cause.
-- A plate's name is shown as it was typed. The shared row style capitalises
-  every word, which is right for "person" and "car" and wrong for a name
-  somebody chose: "Our car" was being shown as "Our Car".
+- Make the dashboard usable on a phone
 
 ## 3.4.0
 
