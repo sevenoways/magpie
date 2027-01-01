@@ -7,6 +7,10 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.8.0
+
+- Look at everyone who walks up, not just the clearest one of them
+
 ## 3.7.0
 
 - Let the zones decide which vehicles are worth reading
