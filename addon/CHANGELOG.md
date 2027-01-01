@@ -9,41 +9,7 @@ at the time.
 
 ## 2.11.0
 
-### Fixed
-
-- The face hunt no longer gives up after one frame. A person walking past
-  gives the camera several keyframes, and Magpie scored them by how clearly
-  somebody was in them and then cropped the winner. But the frame with the
-  clearest *person* is not the frame with the clearest *face*: the
-  highest-scoring one is often mid-stride, looking away. Finding no face
-  there, Magpie stopped — with two perfectly good frames of the same person
-  still in hand.
-
-  It now works down the placements, best first, and stops at the first that
-  yields a face. The common case still costs one crop and one pass, because
-  a face found on the first frame ends it.
-
-- Far more frames are kept, for far longer. The old budget of six frames
-  over thirty seconds was set for a four-gigabyte Raspberry Pi and a guessed
-  four-second keyframe interval. Both turned out to be wrong: the box now
-  has sixteen gigabytes and Magpie uses under two, and a real walk past the
-  drive on 1 January had exactly **one** frame to search, because this
-  camera's keyframes are tens of seconds apart rather than four.
-
-  Sixteen frames over ninety seconds now, and the face hunt reaches
-  forty-five seconds back rather than twenty. Reaching further is safe by
-  design: every candidate goes to the person detector, so a frame of the
-  empty drive is discarded for having nobody in it rather than believed.
-
-  Worth more than any of this, though, and not something code can do: a
-  shorter I-frame interval on the camera itself. No amount of holding
-  invents keyframes the camera never sent.
-
-### Changed
-
-- The placement log line says how many frames had somebody in them, not just
-  how many were looked at, so frame scarcity is visible without reading the
-  code.
+- Try every frame the person was in, not just the clearest one
 
 ## 2.10.0
 
