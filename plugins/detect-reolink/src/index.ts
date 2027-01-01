@@ -3,6 +3,8 @@ import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 
 import { HaConnection } from './connection.js';
 import { entityIds, parseSensorLinks, type SensorLink } from './sensors.js';
+import { authFromOptions, channelFromPath, urlsFromOptions, type NvrTarget } from './nvr.js';
+import { NvrPoller } from './poller.js';
 
 /**
  * Detections from the camera, by way of Home Assistant.
@@ -39,6 +41,16 @@ interface Settings {
   enabled?: boolean;
   /** `cameraId=binary_sensor.x` pairs. See sensors.ts. */
   sensors?: string;
+  /**
+   * Ask the NVR directly instead of waiting to be told by Home Assistant.
+   *
+   * On by default from 2.14.0. The Home Assistant path depends on a push
+   * subscription the camera makes to an address Home Assistant guessed,
+   * and when that guess goes stale nothing arrives and nothing says so.
+   */
+  pollNvr?: boolean;
+  /** How often to ask, in milliseconds. */
+  pollMs?: number;
   /** Override only for testing against a Home Assistant outside the add-on. */
   url?: string;
   token?: string;
@@ -58,6 +70,7 @@ export class DetectReolinkPlugin implements MagpiePlugin {
 
   private host?: PluginHost;
   private connection?: HaConnection;
+  private poller?: NvrPoller;
   private links: SensorLink[] = [];
   /** Open events by entity, so the clearing edge can close the one it opened. */
   private open = new Map<string, DetectionEvent>();
@@ -110,11 +123,80 @@ export class DetectReolinkPlugin implements MagpiePlugin {
       },
     });
     this.connection.start();
+    this.startPolling(links);
+  }
+
+  /**
+   * Ask the NVR itself, as well as listening to Home Assistant.
+   *
+   * Both, not either: they raise events through the same `opened` and
+   * `cleared`, and those already refuse a second event for a sensor that is
+   * open, so whichever hears first wins and the other is a no-op. That is
+   * the point — the Home Assistant path is lower latency when it works, and
+   * this one still answers when it does not.
+   */
+  private startPolling(links: SensorLink[]): void {
+    const host = this.host;
+    if (!host) return;
+    if (this.settings.pollNvr === false) {
+      host.log.debug('not polling the NVR; pollNvr is off');
+      return;
+    }
+
+    // Everything needed is already in the cameras' own options: the address
+    // and credentials they stream with, and the channel in the stream path.
+    const wanted = new Set(links.map((link) => link.cameraId));
+    const targets: NvrTarget[] = [];
+    let auth;
+    for (const camera of host.config.cameras) {
+      if (!wanted.has(camera.id)) continue;
+      const options = (camera.options ?? {}) as Record<string, unknown>;
+      auth ??= authFromOptions(options);
+      for (const url of urlsFromOptions(options)) {
+        const channel = channelFromPath(url);
+        if (channel !== undefined) {
+          targets.push({ cameraId: camera.id, channel });
+          break;
+        }
+      }
+    }
+
+    if (!auth || !targets.length) {
+      // Said once, plainly: this is the difference between a fallback that
+      // is running and one that silently is not, and the whole reason it
+      // exists is that a silent failure cost a morning.
+      host.log.warn(
+        'cannot poll the NVR: the cameras do not give a host, credentials and a ' +
+          'Preview_NN_ stream path. Detections will come only from Home Assistant.',
+      );
+      return;
+    }
+
+    this.poller = new NvrPoller({
+      auth,
+      targets,
+      pollMs: this.settings.pollMs,
+      onReady: (what) => host.log.info(what),
+      onProblem: (why) => host.log.warn(`the NVR did not answer: ${why}`),
+      onChange: (cameraId, label, on, at) => {
+        const link = this.links.find((l) => l.cameraId === cameraId && l.label === label);
+        if (!link) return;
+        if (on) void this.opened(link, at, 'the NVR');
+        else this.cleared(link, at);
+      },
+    });
+    this.poller.start();
+    host.log.info(
+      `asking the NVR directly every ${(this.settings.pollMs ?? 1000) / 1000}s for ` +
+        targets.map((t) => `${t.cameraId} (channel ${t.channel})`).join(', '),
+    );
   }
 
   async onUnload(): Promise<void> {
     this.connection?.stop();
     this.connection = undefined;
+    this.poller?.stop();
+    this.poller = undefined;
     this.open.clear();
   }
 
@@ -126,7 +208,7 @@ export class DetectReolinkPlugin implements MagpiePlugin {
    * already decided, and a snapshot is a second old at worst rather than
    * minutes.
    */
-  private async opened(link: SensorLink, at: number): Promise<void> {
+  private async opened(link: SensorLink, at: number, from = 'Home Assistant'): Promise<void> {
     const host = this.host;
     if (!host) return;
 
@@ -157,7 +239,7 @@ export class DetectReolinkPlugin implements MagpiePlugin {
     };
 
     this.open.set(link.entityId, event);
-    host.log.info(`the camera saw a ${link.label} on ${link.cameraId}`);
+    host.log.info(`the camera saw a ${link.label} on ${link.cameraId} (via ${from})`);
     host.emit('event.new', event);
   }
 

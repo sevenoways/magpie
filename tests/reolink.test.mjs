@@ -12,6 +12,14 @@ import assert from 'node:assert/strict';
 import { parseSensorLinks, entityIds, labelFor } from '../plugins/detect-reolink/dist/sensors.js';
 import { step } from '../plugins/detect-reolink/dist/protocol.js';
 import {
+  authFromOptions,
+  channelFromPath,
+  labelForKind,
+  parseAiState,
+  parseLogin,
+  urlsFromOptions,
+} from '../plugins/detect-reolink/dist/nvr.js';
+import {
   bestFor,
   jpegSize,
   letterbox,
@@ -316,4 +324,106 @@ test('a frame too wide to cover is still sliced rather than given up on', () => 
 
 test('a frame with no size is handled rather than divided by zero', () => {
   assert.deepEqual(tilesFor(0, 0), [{ x: 0, y: 0, width: 0, height: 0 }]);
+});
+
+// Asking the NVR directly. The replies are undocumented enough that the
+// shapes below are the specification, and every one of them is a way a
+// silent dead poller could look exactly like a quiet driveway.
+
+test('the channel comes out of the stream path', () => {
+  assert.equal(channelFromPath('rtsp://u:p@10.0.0.2:554/Preview_01_main'), 1);
+  assert.equal(channelFromPath('rtsp://u:p@10.0.0.2:554/Preview_02_sub'), 2);
+  assert.equal(channelFromPath('rtsp://u:p@10.0.0.2:554/h264Preview_11_main'), 11);
+  assert.equal(channelFromPath('rtsp://u:p@10.0.0.2:554/live/ch00_0'), undefined);
+});
+
+test('credentials come from the camera rather than being asked for twice', () => {
+  const fromFields = authFromOptions({ host: '10.0.0.2', username: 'admin', password: 'hunter2' });
+  assert.deepEqual(fromFields, { host: '10.0.0.2', username: 'admin', password: 'hunter2' });
+
+  const fromUrl = authFromOptions({ main: 'rtsp://admin:hunter2@10.0.0.2:554/Preview_01_main' });
+  assert.equal(fromUrl.host, '10.0.0.2');
+  assert.equal(fromUrl.username, 'admin');
+  assert.equal(fromUrl.password, 'hunter2');
+});
+
+test('the RTSP port is not borrowed for the HTTP API', () => {
+  // 554 is RTSP. The API speaks HTTP on 80, and pointing at 554 would fail
+  // every request in a way that looks like the camera being down.
+  const auth = authFromOptions({ host: '10.0.0.2', port: 554, username: 'a', password: 'b' });
+  assert.equal(auth.port, undefined);
+});
+
+test('a camera that gives no credentials yields none rather than a half one', () => {
+  assert.equal(authFromOptions({ host: '10.0.0.2' }), undefined);
+  assert.equal(authFromOptions({ main: 'rtsp://10.0.0.2:554/Preview_01_main' }), undefined);
+  assert.equal(authFromOptions({}), undefined);
+});
+
+test('every stream a camera declares is offered for reading a channel from', () => {
+  const urls = urlsFromOptions({
+    main: 'rtsp://h/Preview_01_main',
+    streams: [{ url: 'rtsp://h/Preview_03_sub' }, { notAUrl: 1 }],
+  });
+  assert.ok(urls.includes('rtsp://h/Preview_01_main'));
+  assert.ok(urls.includes('rtsp://h/Preview_03_sub'));
+});
+
+test('an alarming person is read out of a GetAiState reply', () => {
+  const state = parseAiState([
+    {
+      cmd: 'GetAiState',
+      code: 0,
+      value: {
+        channel: 0,
+        people: { alarm_state: 1, support: 1 },
+        vehicle: { alarm_state: 0, support: 1 },
+        dog_cat: { alarm_state: 0, support: 1 },
+      },
+    },
+  ]);
+  assert.equal(state.alarms.get('people'), true);
+  assert.equal(state.alarms.get('vehicle'), false);
+  // The channel number is in there and is not a kind of thing.
+  assert.equal(state.alarms.has('channel'), false);
+});
+
+test('a kind the camera does not support is not reported as quiet', () => {
+  // Reporting it as false would be a claim the camera never made, and would
+  // make "no animal seen" indistinguishable from "cannot see animals".
+  const state = parseAiState([
+    { code: 0, value: { people: { alarm_state: 0, support: 1 }, dog_cat: { alarm_state: 0, support: 0 } } },
+  ]);
+  assert.equal(state.alarms.has('dog_cat'), false);
+  assert.equal(state.alarms.get('people'), false);
+});
+
+test('an error reply is nothing, not a quiet camera', () => {
+  assert.equal(parseAiState([{ cmd: 'GetAiState', code: 1, error: { detail: 'login required' } }]), undefined);
+  assert.equal(parseAiState([]), undefined);
+  assert.equal(parseAiState(undefined), undefined);
+  assert.equal(parseAiState({ value: {} }), undefined);
+});
+
+test("Reolink's names become Magpie's", () => {
+  assert.equal(labelForKind('people'), 'person');
+  assert.equal(labelForKind('vehicle'), 'car');
+  // One flag covers both animals, so it cannot honestly be called either.
+  assert.equal(labelForKind('dog_cat'), 'animal');
+  assert.equal(labelForKind('face'), undefined);
+});
+
+test('a login is read with its lease, and renewed before it expires', () => {
+  const before = Date.now();
+  const got = parseLogin([{ cmd: 'Login', code: 0, value: { Token: { name: 'abc123', leaseTime: 3600 } } }]);
+  assert.equal(got.token, 'abc123');
+  // Early, so a token never expires mid-sweep.
+  assert.ok(got.expiresAt < before + 3600 * 1000, 'renews before the lease runs out');
+  assert.ok(got.expiresAt > before + 3000 * 1000, 'but not absurdly early');
+});
+
+test('a refused login is nothing rather than an empty token', () => {
+  assert.equal(parseLogin([{ code: 1, error: { detail: 'login failed' } }]), undefined);
+  assert.equal(parseLogin([{ value: { Token: { name: '' } } }]), undefined);
+  assert.equal(parseLogin([]), undefined);
 });
