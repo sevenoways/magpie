@@ -144,6 +144,21 @@ class MqttHaPlugin implements MagpiePlugin {
     host.on('face.recognised', (sighting) => this.onFace(sighting));
     host.on('face.unknown', (sighting) => this.onFace(sighting));
 
+    // The picture, where it has been asked for.
+    //
+    // The camera entity has been announced since this plugin was written,
+    // and until 2.12.0 nothing was ever published to its topic: turning
+    // publishSnapshots on produced a camera in Home Assistant that was
+    // permanently blank, which is worse than not offering it at all.
+    //
+    // This is the snapshot the face pass chose — the held frame the person
+    // was actually found in — so the picture on the phone is the one Magpie
+    // made its decision from, not a still taken seconds afterwards when the
+    // drive is empty again.
+    if (this.settings.publishSnapshots) {
+      host.on('event.snapshot', ({ cameraId, jpeg }) => this.onSnapshot(cameraId, jpeg));
+    }
+
     // Seed the device list from config so discovery can run even before the
     // camera plugin has reported in.
     this.devices = host.config.cameras.map((camera) => ({
@@ -369,6 +384,24 @@ class MqttHaPlugin implements MagpiePlugin {
     // Discovery messages are retained so HA picks them up whenever it starts,
     // not only when Magpie happens to be connecting.
     this.publish(topic, JSON.stringify(payload), true);
+  }
+
+  /**
+   * Put one camera's latest picture on its MQTT camera topic.
+   *
+   * Base64 because that is what the discovery block declares with
+   * `image_encoding: 'b64'`, and retained so a phone opening the
+   * notification a minute later still has something to show rather than a
+   * grey box.
+   *
+   * Retaining an image does mean the broker holds the most recent frame of
+   * each camera on disk. That is the trade this setting exists to let
+   * somebody refuse, which is why it stays off until asked for.
+   */
+  private onSnapshot(cameraId: string, jpeg: Buffer): void {
+    const known = this.devices.some((device) => device.id === cameraId);
+    if (!known) return;
+    this.publish(`${this.prefix}/${cameraId}/snapshot`, jpeg.toString('base64'), true);
   }
 
   private publish(topic: string, payload: string | Buffer, retain: boolean): void {

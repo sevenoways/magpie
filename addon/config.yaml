@@ -112,6 +112,15 @@ options:
   # is not being found: the log can say the crop was 640x640 and empty, but
   # not whether the head was in it or facing the camera. Off unless you are
   # looking at something.
+  # Send the event's picture to Home Assistant so notifications can show it.
+  # Magpie publishes the frame the person was actually found in to an MQTT
+  # camera entity per channel, which the companion app can embed in a push.
+  #
+  # Off by default: it puts JPEGs through your broker and the most recent
+  # one is retained there, which is a reasonable thing to decline. Needs the
+  # Home Assistant MQTT bridge, which Magpie sets up by itself when the
+  # Mosquitto add-on is installed.
+  notification_snapshots: false
   debug_face_crops: false
 schema:
   data_dir: str
@@ -125,4 +134,5 @@ schema:
   camera_detections: bool
   camera_sensors: str?
   heap_mb: int(0,4096)
+  notification_snapshots: bool
   debug_face_crops: bool

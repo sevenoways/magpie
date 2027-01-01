@@ -7,6 +7,27 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.12.0
+
+### Added
+
+- The event's picture can now reach your phone. Turn on **Picture in
+  notifications** in the add-on's Configuration tab and Magpie publishes the
+  frame the person was found in to a camera entity per channel, which the
+  Home Assistant companion app can embed in a push. The picture you get is
+  the one Magpie made its decision from, not a still taken seconds later
+  when the drive is empty again.
+
+  Off by default: it puts JPEGs through your broker and the most recent one
+  is retained there, which is a reasonable thing to decline.
+
+### Fixed
+
+- `publishSnapshots` did half of what it claimed. The camera entity has been
+  announced to Home Assistant since this plugin was written and nothing was
+  ever published to its topic, so switching the setting on produced a camera
+  that was permanently blank. It now carries the picture.
+
 ## 2.11.0
 
 - Try every frame the person was in, not just the clearest one

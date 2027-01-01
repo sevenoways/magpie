@@ -192,6 +192,18 @@ async function main(): Promise<void> {
     };
   }
 
+  // The picture in notifications, for the same reason: this one is worth
+  // switching on from the phone you are being notified on, and config.yaml
+  // is not reachable from there. Off unless explicitly on, because it is
+  // the setting that decides whether images go through the broker at all.
+  const snapshots = process.env.MAGPIE_NOTIFICATION_SNAPSHOTS;
+  if (snapshots === 'true') {
+    config.plugins['mqtt-ha'] = {
+      ...((config.plugins['mqtt-ha'] ?? {}) as Record<string, unknown>),
+      publishSnapshots: true,
+    };
+  }
+
   // Retention, for the same reason: on a supervised install this is the
   // difference between a system that prunes and one that fills its disk, and
   // the config file is not reachable from there.
