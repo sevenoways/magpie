@@ -493,6 +493,30 @@ export class ApiServer {
       return;
     }
 
+    // Renames are sent explicitly rather than worked out by comparing the
+    // old zones with the new ones. A diff cannot tell a rename from a
+    // delete-and-add without guessing, and guessing wrong here either
+    // rewrites history that should have been left alone or leaves events
+    // pointing at a zone that no longer exists. The editor knows which it
+    // did, so it says so.
+    const renames = (body as { renames?: unknown })?.renames;
+    const moves: { from: string; to: string }[] = [];
+    if (renames !== undefined) {
+      if (!Array.isArray(renames)) {
+        sendJson(res, 400, { error: 'renames must be a list of { from, to }' });
+        return;
+      }
+      for (const entry of renames) {
+        const from = (entry as { from?: unknown })?.from;
+        const to = (entry as { to?: unknown })?.to;
+        if (typeof from !== 'string' || typeof to !== 'string' || !from.trim() || !to.trim()) {
+          sendJson(res, 400, { error: 'each rename needs a from and a to' });
+          return;
+        }
+        if (from !== to) moves.push({ from, to });
+      }
+    }
+
     camera.zones = zones as typeof camera.zones;
 
     let saved;
@@ -509,13 +533,31 @@ export class ApiServer {
     const worker = this.opts.cameras.getWorker(cameraId);
     worker?.updateConfig(camera, this.opts.config.motion);
     this.opts.log.info(`zones updated for ${cameraId} (${zones.length})`);
+
+    // History after the file, on the same reasoning as renaming a camera:
+    // rewriting events for a rename that then failed to save would leave
+    // the events renamed and the config not.
+    let moved = 0;
+    for (const move of moves) {
+      try {
+        const touched = this.opts.store.renameZone(cameraId, move.from, move.to);
+        moved += touched;
+        this.opts.log.info(
+          `zone "${move.from}" is now "${move.to}" on ${cameraId}, across ${touched} event(s)`,
+        );
+      } catch (err) {
+        this.opts.log.warn(
+          `zones saved, but past events still say "${move.from}": ${(err as Error).message}`,
+        );
+      }
+    }
     if (saved.shadowed) {
       this.opts.log.warn(
         `config.local.yaml also sets zones for ${cameraId}, so it will override what was just ` +
           'saved on the next restart; remove the zones from the local file',
       );
     }
-    sendJson(res, 200, { ok: true, zones: camera.zones, shadowed: saved.shadowed });
+    sendJson(res, 200, { ok: true, zones: camera.zones, shadowed: saved.shadowed, renamedEvents: moved });
   }
 
   /**

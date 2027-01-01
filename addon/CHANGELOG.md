@@ -7,6 +7,34 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.4.0
+
+### Added
+
+- **Rename a zone.** There is a Rename button beside each zone in the Zones
+  editor. Until now the only way to change a zone's name was to remove it and
+  draw the polygon again, which is a lot of clicking to fix a typo.
+
+  Renaming reaches backwards: past events move to the new name too, so
+  filtering the Events tab on "driveway" finds the arrivals that happened
+  while it was called "drive". An event in several zones keeps the others,
+  and renaming one zone onto another the event was already in merges them
+  rather than listing it twice.
+
+  Scoped per camera, because two cameras may each have a "drive" and they are
+  different places.
+
+  Like everything else in that editor, a rename is local until you press
+  **Save to config** — so Revert undoes it, and two zones cannot end up
+  sharing a name.
+
+### Note
+
+- Renaming a zone will break any Home Assistant automation that matches the
+  old name as text. Magpie cannot see your automations, so it cannot fix them
+  or warn you about the specific ones; the editor says so while a rename is
+  pending.
+
 ## 3.3.0
 
 - Keep the plates, and let them be named

@@ -225,6 +225,35 @@ export class EventStore {
     }));
   }
 
+  /** Rename a zone everywhere it was recorded, and say how many events moved.
+   *
+   *  Zones are stored on an event as a JSON array of names, so a rename in
+   *  the config alone would leave last month's events pointing at a zone
+   *  that no longer exists — the Events tab filtering on "driveway" and
+   *  finding nothing, while every row still says "drive". Renaming reaches
+   *  backwards for the same reason naming a plate does.
+   *
+   *  Scoped to one camera because zone names are only unique within one:
+   *  two cameras may each have a "drive" and they are different places. */
+  renameZone(cameraId: string, from: string, to: string): number {
+    const rows = this.db
+      .prepare('SELECT id, zones FROM events WHERE camera_id = ? AND zones LIKE ?')
+      .all(cameraId, `%"${from}"%`) as { id: string; zones: string }[];
+
+    let moved = 0;
+    const update = this.db.prepare('UPDATE events SET zones = ? WHERE id = ?');
+    for (const row of rows) {
+      const names = safeParse<string[]>(row.zones, []);
+      if (!names.includes(from)) continue;
+      // Deduplicated, because renaming "drive" to "driveway" on an event
+      // already in both would otherwise list the zone twice.
+      const renamed = [...new Set(names.map((n) => (n === from ? to : n)))];
+      update.run(JSON.stringify(renamed), row.id);
+      moved += 1;
+    }
+    return moved;
+  }
+
   /** Take a name off every event that carries it, and say how many.
    *
    *  For when a person is forgotten. The events keep happening — somebody

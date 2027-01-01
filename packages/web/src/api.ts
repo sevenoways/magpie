@@ -248,16 +248,28 @@ export const api = {
     const query = search.toString();
     return getJson<DetectionEvent[]>(`/api/events${query ? `?${query}` : ''}`);
   },
-  saveZones: async (cameraId: string, zones: Zone[]): Promise<void> => {
+  /** Save a camera's zones.
+   *
+   *  `renames` is sent separately from the zones themselves because the
+   *  server cannot tell a rename from a delete-and-add by comparing the
+   *  two lists, and only the editor knows which it did. It decides whether
+   *  past events follow the new name. Returns how many did. */
+  saveZones: async (
+    cameraId: string,
+    zones: Zone[],
+    renames: { from: string; to: string }[] = [],
+  ): Promise<{ renamedEvents: number }> => {
     const response = await fetch(apiUrl(`/api/cameras/${cameraId}/zones`), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ zones }),
+      body: JSON.stringify({ zones, renames }),
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
       throw new Error(`could not save zones: ${response.status} ${detail}`);
     }
+    const data = (await response.json().catch(() => ({}))) as { renamedEvents?: number };
+    return { renamedEvents: data.renamedEvents ?? 0 };
   },
   /** Rename a camera. Only the label: the id stays, because it is the
    *  snapshot folder, the MQTT topic and the key on every stored event. */

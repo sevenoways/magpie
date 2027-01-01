@@ -29,6 +29,13 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
   const [draft, setDraft] = useState<Point[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [renaming, setRenaming] = useState<number | undefined>();
+  const [nameDraft, setNameDraft] = useState('');
+  // Renames are collected until Save, because everything else on this
+  // screen is. They are keyed by the name the zone had in the config, so
+  // renaming twice before saving still tells the server the one move it
+  // needs to make rather than a chain it cannot follow.
+  const [renames, setRenames] = useState<Map<string, string>>(new Map());
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -49,6 +56,8 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
       const camera = config.cameras?.find((c) => c.id === id);
       setZones(camera?.zones ?? []);
       setDraft([]);
+      setRenames(new Map());
+      setRenaming(undefined);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -87,13 +96,55 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
     setError(undefined);
     setMessage(undefined);
     try {
-      await api.saveZones(cameraId, zones);
-      setMessage(`Saved ${zones.length} zone${zones.length === 1 ? '' : 's'} to config.yaml`);
+      const moves = [...renames].map(([from, to]) => ({ from, to }));
+      const { renamedEvents } = await api.saveZones(cameraId, zones, moves);
+      setRenames(new Map());
+      const renamed = moves.length
+        ? `, renamed ${moves.length} zone${moves.length === 1 ? '' : 's'}` +
+          ` across ${renamedEvents} past event${renamedEvents === 1 ? '' : 's'}`
+        : '';
+      setMessage(
+        `Saved ${zones.length} zone${zones.length === 1 ? '' : 's'} to config.yaml${renamed}`,
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setSaving(false);
     }
+  };
+
+  /** Apply a pending rename to a zone, in local state only.
+   *
+   *  Nothing reaches the server until Save, which is how the rest of this
+   *  screen behaves and means Revert undoes a rename like any other edit. */
+  const applyRename = (index: number): void => {
+    const zone = zones[index];
+    if (!zone) return;
+    const wanted = nameDraft.trim();
+    if (!wanted || wanted === zone.name) {
+      setRenaming(undefined);
+      return;
+    }
+    // Two zones with one name is not a rename, it is a collision: a box
+    // drawn on the drive and a box on the path both called "drive" would
+    // make every event ambiguous and no error would ever be shown.
+    if (zones.some((z, i) => i !== index && z.name.toLowerCase() === wanted.toLowerCase())) {
+      setError(`this camera already has a zone called "${wanted}"`);
+      return;
+    }
+
+    const original = [...renames].find(([, to]) => to === zone.name)?.[0] ?? zone.name;
+    setRenames((prev) => {
+      const next = new Map(prev);
+      // Renaming back to where it started is not a move, so it is dropped
+      // rather than recorded as a no-op the server would have to ignore.
+      if (original === wanted) next.delete(original);
+      else next.set(original, wanted);
+      return next;
+    });
+    setZones((prev) => prev.map((z, i) => (i === index ? { ...z, name: wanted } : z)));
+    setRenaming(undefined);
+    setError(undefined);
   };
 
   const polygonPoints = (polygon: Point[]): string =>
@@ -257,17 +308,51 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
                   }}
                   aria-hidden="true"
                 />
-                <span>
-                  <span className="event-label">{zone.name}</span>
-                  <span className="event-sub"> {zone.polygon.length} points</span>
-                </span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setZones((prev) => prev.filter((_, i) => i !== index))}
-                >
-                  Remove
-                </button>
+                {renaming === index ? (
+                  <>
+                    <input
+                      autoFocus
+                      maxLength={64}
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') applyRename(index);
+                        if (e.key === 'Escape') setRenaming(undefined);
+                      }}
+                    />
+                    <button type="button" className="btn" onClick={() => applyRename(index)}>
+                      Rename
+                    </button>
+                    <button type="button" className="btn" onClick={() => setRenaming(undefined)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      <span className="event-label">{zone.name}</span>
+                      <span className="event-sub"> {zone.polygon.length} points</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setRenaming(index);
+                        setNameDraft(zone.name);
+                        setError(undefined);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setZones((prev) => prev.filter((_, i) => i !== index))}
+                    >
+                      Remove
+                    </button>
+                  </>
+                )}
               </div>
             ))}
           </div>
@@ -286,6 +371,13 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
           <button type="button" className="btn" onClick={() => void loadZones(cameraId)}>
             Revert
           </button>
+          {renames.size > 0 && (
+            <span className="hint">
+              {renames.size} rename{renames.size === 1 ? '' : 's'} pending. Saving updates past
+              events too — but any Home Assistant automation matching the old zone name by text
+              will stop firing, and Magpie cannot see those to warn you properly.
+            </span>
+          )}
           {message && <span className="hint" style={{ color: 'var(--ok)' }}>{message}</span>}
           {error && <span className="hint" style={{ color: 'var(--error)' }}>{error}</span>}
         </div>
