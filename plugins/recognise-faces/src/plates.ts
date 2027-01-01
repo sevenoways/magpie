@@ -23,25 +23,59 @@ export const PLATE_DETECT_SIZE = 512;
 
 export interface PlateReading {
   text: string;
-  /** The least confident character in it, 0..1. */
+  /**
+   * The least confident decision the model made about this plate, 0..1.
+   *
+   * Every decision, not every character: the nine heads also decide *where
+   * the plate ends*, and that decision is the one that was being thrown
+   * away. See {@link padConfidence}.
+   */
   confidence: number;
   /** Per-character confidence, for deciding which reading of several to keep. */
   perCharacter: number[];
+  /**
+   * How sure the model was about the padding, where it emitted any.
+   *
+   * Undefined for a plate that filled all nine slots, because then it never
+   * made the decision. Low means "this plate probably has another character
+   * I could not read", which is precisely the failure that looks like a
+   * good read. See the note on {@link agreedReading}.
+   */
+  padConfidence?: number;
 }
 
 /**
  * Turn the model's 9x37 scores into a plate.
  *
- * The weakest character decides the confidence rather than the average,
+ * The weakest decision decides the confidence rather than the average,
  * because a plate is only as good as its worst character: one misread digit
  * is a different vehicle, and an average happily hides it behind eight
  * certain ones.
+ *
+ * The padding counts as a decision. Until 3.9.0 a slot that came out as `_`
+ * contributed nothing at all — the character was dropped from the text and
+ * its confidence was dropped with it — so a model that was *unsure whether
+ * the plate had ended* reported a plate it was sure of. That is not a
+ * hypothetical: a parked car on this driveway read
+ *
+ *     1:0.87  5:0.83  1:0.75  L:0.84  H:0.68  4:0.41  0:0.83  6:0.74  _:0.36
+ *
+ * twice, which published "151LH406" at 0.41 — above the floor, agreed by two
+ * frames, and a registration belonging to nobody. The real plate has another
+ * character after the 6, and the ninth head said so at 0.36 into a void.
+ *
+ * Measured against the rest of that day's frames, the two are well apart: a
+ * plate that genuinely ends reads its trailing pad at 0.63 to 0.85, and a
+ * truncated one reads it at a third. Counting the pad needs no new threshold
+ * to separate them, because the floor the user already set does it.
  */
 export function decodePlate(scores: ArrayLike<number>, slots = PLATE_SLOTS): PlateReading {
   const alphabet = PLATE_ALPHABET;
   const width = alphabet.length;
   let text = '';
   const perCharacter: number[] = [];
+
+  const pads: number[] = [];
 
   for (let slot = 0; slot < slots; slot += 1) {
     let bestIndex = 0;
@@ -60,14 +94,19 @@ export function decodePlate(scores: ArrayLike<number>, slots = PLATE_SLOTS): Pla
     // confidences above 1.
     const confidence = total > 0 ? best / total : 0;
     const character = alphabet[bestIndex] ?? PLATE_PAD;
-    if (character !== PLATE_PAD) {
+    if (character === PLATE_PAD) pads.push(confidence);
+    else {
       text += character;
       perCharacter.push(confidence);
     }
   }
 
-  const confidence = perCharacter.length ? Math.min(...perCharacter) : 0;
-  return { text, confidence, perCharacter };
+  const padConfidence = pads.length ? Math.min(...pads) : undefined;
+  const worstCharacter = perCharacter.length ? Math.min(...perCharacter) : 0;
+  // The lower of the two. A plate is no better than the model's least sure
+  // decision about it, and "it ends here" is one of those decisions.
+  const confidence = Math.min(worstCharacter, padConfidence ?? 1);
+  return { text, confidence, perCharacter, padConfidence };
 }
 
 /**

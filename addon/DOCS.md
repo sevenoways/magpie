@@ -119,6 +119,9 @@ cameras:
 | `own_detection` | Magpie's own detector, on the camera's sub stream. Off: the camera's AI decides, which is both sooner and better. Turn it on only for a camera with no detection of its own. |
 | `camera_detections` | Listen to your cameras' own person and vehicle sensors through Home Assistant. |
 | `camera_sensors` | Which sensor belongs to which camera, as `camera_id=binary_sensor.x`, comma separated. |
+| `floodlights` | A light to switch on when somebody is detected there after dark, as `camera_id=light.x`, comma separated. Empty means nothing is ever switched. |
+| `floodlight_seconds` | How long to hold that light on after the last person seen. |
+| `floodlight_cooldown_seconds` | The least quiet time between one hold and the next, so a cat cannot strobe the drive all night. |
 | `max_unknown` | How many unnamed faces to keep. Default 40, ceiling 2000. |
 | `heap_mb` | Megabytes of heap Magpie may use. 0 works it out from the machine. Raise it only to ride out a "Reached heap limit" abort loop, which is a bug worth reporting rather than configuring around. |
 

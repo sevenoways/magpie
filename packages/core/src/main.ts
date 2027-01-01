@@ -148,7 +148,15 @@ async function main(): Promise<void> {
   // on a supervised install anybody can actually reach.
   const cameraDetections = process.env.MAGPIE_CAMERA_DETECTIONS;
   const cameraSensors = process.env.MAGPIE_CAMERA_SENSORS;
-  if (cameraDetections === 'true' || cameraDetections === 'false' || cameraSensors) {
+  const floodlights = process.env.MAGPIE_FLOODLIGHTS;
+  const floodlightSeconds = Number(process.env.MAGPIE_FLOODLIGHT_SECONDS);
+  const floodlightCooldown = Number(process.env.MAGPIE_FLOODLIGHT_COOLDOWN);
+  if (
+    cameraDetections === 'true' ||
+    cameraDetections === 'false' ||
+    cameraSensors ||
+    floodlights
+  ) {
     const current = (config.plugins['detect-reolink'] ?? {}) as Record<string, unknown>;
     config.plugins['detect-reolink'] = {
       ...current,
@@ -156,6 +164,13 @@ async function main(): Promise<void> {
         ? { enabled: cameraDetections === 'true' }
         : {}),
       ...(cameraSensors ? { sensors: cameraSensors } : {}),
+      ...(floodlights ? { floodlights } : {}),
+      ...(Number.isFinite(floodlightSeconds) && floodlightSeconds > 0
+        ? { floodlightSeconds }
+        : {}),
+      ...(Number.isFinite(floodlightCooldown) && floodlightCooldown >= 0
+        ? { floodlightCooldownSeconds: floodlightCooldown }
+        : {}),
     };
   }
 

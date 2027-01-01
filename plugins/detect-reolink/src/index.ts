@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { DetectionEvent, MagpiePlugin, PluginHost } from '@magpie/sdk';
 
 import { HaConnection } from './connection.js';
+import { HaCore } from './core.js';
+import { Floodlights, parseFloodlights } from './floodlight.js';
 import { entityIds, parseSensorLinks, type SensorLink } from './sensors.js';
 import { authFromOptions, channelFromPath, urlsFromOptions, type NvrTarget } from './nvr.js';
 import { NvrPoller } from './poller.js';
@@ -55,8 +57,26 @@ interface Settings {
   nvrHttps?: boolean;
   /** Set false if you have given your NVR a certificate that verifies. */
   nvrInsecureTls?: boolean;
+  /**
+   * `cameraId=light.entity` pairs, for a light to switch on when somebody is
+   * detected there after dark. Empty, and nothing is ever switched.
+   *
+   * The infrared illuminator is what burns a close face to white, so the
+   * answer to an unrecognisable night face is white light rather than any
+   * amount of work on the picture afterwards. See floodlight.ts.
+   */
+  floodlights?: string;
+  /** How long to hold that light on after the last person seen, in seconds. */
+  floodlightSeconds?: number;
+  /** The least quiet time between one hold and the next, in seconds. Stops a
+   *  cat or a hedge in wind strobing the drive all night. */
+  floodlightCooldownSeconds?: number;
+  /** Entity that says whether it is dark, and the state that means it is. */
+  floodlightDarkEntity?: string;
+  floodlightDarkState?: string;
   /** Override only for testing against a Home Assistant outside the add-on. */
   url?: string;
+  coreUrl?: string;
   token?: string;
 }
 
@@ -75,6 +95,7 @@ export class DetectReolinkPlugin implements MagpiePlugin {
   private host?: PluginHost;
   private connection?: HaConnection;
   private poller?: NvrPoller;
+  private floodlights?: Floodlights;
   private links: SensorLink[] = [];
   /** Open events by entity, so the clearing edge can close the one it opened. */
   private open = new Map<string, DetectionEvent>();
@@ -110,6 +131,8 @@ export class DetectReolinkPlugin implements MagpiePlugin {
       return;
     }
 
+    this.startFloodlights(token);
+
     this.connection = new HaConnection({
       url,
       token,
@@ -128,6 +151,45 @@ export class DetectReolinkPlugin implements MagpiePlugin {
     });
     this.connection.start();
     this.startPolling(links);
+  }
+
+  /**
+   * Wire up the floodlight, if one has been named.
+   *
+   * Off unless configured, and it says so either way: a light that silently
+   * does nothing is indistinguishable from a light that is broken, and this
+   * one is only ever watched at night by somebody who has given up reading
+   * logs.
+   */
+  private startFloodlights(token: string): void {
+    const host = this.host;
+    if (!host) return;
+
+    const raw = this.settings.floodlights?.trim();
+    if (!raw) return;
+
+    const { lights, problems } = parseFloodlights(raw);
+    for (const problem of problems) host.log.warn(`floodlights: ${problem}`);
+    if (!lights.length) {
+      host.log.warn('floodlights are configured but none of them could be read');
+      return;
+    }
+
+    const holdMs = Math.max(1, this.settings.floodlightSeconds ?? 20) * 1000;
+    const cooldownMs = Math.max(0, this.settings.floodlightCooldownSeconds ?? 60) * 1000;
+    this.floodlights = new Floodlights({
+      lights,
+      core: new HaCore({ baseUrl: this.settings.coreUrl, token, log: host.log }),
+      log: host.log,
+      holdMs,
+      cooldownMs,
+      darkEntity: this.settings.floodlightDarkEntity ?? 'sun.sun',
+      darkState: this.settings.floodlightDarkState ?? 'below_horizon',
+    });
+    host.log.info(
+      `lighting ${lights.map((l) => `${l.cameraId} with ${l.entityId}`).join(', ')} ` +
+        `for ${holdMs / 1000}s when somebody arrives after dark`,
+    );
   }
 
   /**
@@ -201,6 +263,8 @@ export class DetectReolinkPlugin implements MagpiePlugin {
     this.connection = undefined;
     this.poller?.stop();
     this.poller = undefined;
+    this.floodlights?.stop();
+    this.floodlights = undefined;
     this.open.clear();
   }
 
@@ -226,6 +290,16 @@ export class DetectReolinkPlugin implements MagpiePlugin {
         `${link.cameraId} ${link.label} was ${Math.round(age / 1000)}s ago, too late to look`,
       );
       return;
+    }
+
+    // First, before anything slower. A face needs light at the moment it is
+    // in shot, and every line below this costs time the person spends
+    // walking. Not awaited for the same reason: Home Assistant answering is
+    // not something the event should queue behind.
+    if (link.label === 'person') {
+      void this.floodlights
+        ?.personSeen(link.cameraId)
+        .catch((err: Error) => host.log.debug(`floodlight: ${err.message}`));
     }
 
     // No box, deliberately: the camera does not provide one, and guessing

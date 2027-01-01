@@ -120,6 +120,24 @@ options:
   # cameraId=entity_id pairs separated by commas. For example:
   # rln8-410-ch1=binary_sensor.front_door_front_door_person
   camera_sensors: ""
+  # A light to switch on when somebody is detected after dark, as
+  # cameraId=entity_id pairs. For example:
+  # rln8-410-ch1=light.front_door_front_door_floodlight
+  #
+  # This is the answer to a face that comes out as a white blob at night. The
+  # camera's infrared illuminator burns a close face flat, and nothing Magpie
+  # can do to the picture afterwards brings the detail back, because it was
+  # never recorded. White light is the fix. Empty, and no light is ever
+  # touched.
+  #
+  # A light that was already on is left alone and never switched off by
+  # Magpie. There is a cooldown so a cat cannot strobe your drive all night,
+  # and nothing happens at all while the sun is up.
+  floodlights: ""
+  # How long to hold that light on after the last person seen.
+  floodlight_seconds: 20
+  # The least quiet time between one hold and the next.
+  floodlight_cooldown_seconds: 60
   # Megabytes of heap V8 may use. 0 means work it out from how much memory the
   # machine has, which is the right answer unless Magpie is aborting with
   # "Reached heap limit" — then raise it to buy time, and say so, because that
@@ -152,6 +170,9 @@ schema:
   own_detection: bool
   camera_detections: bool
   camera_sensors: str?
+  floodlights: str?
+  floodlight_seconds: int(5,300)
+  floodlight_cooldown_seconds: int(0,3600)
   heap_mb: int(0,4096)
   notification_snapshots: bool
   recording: bool
