@@ -558,35 +558,44 @@ button:focus-visible {
   letter-spacing: 0.04em;
 }
 
-.plate-list {
-  list-style: none;
-  padding: 0;
-  margin: 8px 0 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.plate-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.plate-text {
+.plate-chip {
   font-family: var(--mono);
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
+  text-align: center;
+  padding: 6px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  /* Sits in the .event grid's 96px thumbnail column: a plate has no
+     picture, and the characters are the thing you recognise it by.
+     Wrapped rather than truncated, because a plate cut short is a
+     different plate and an ellipsis would hide which one. Nine characters
+     of mono do not fit the 64px the column shrinks to on a phone. */
+  /* Never broken across lines: "251KE123 / 4" is unreadable, and a plate
+     read wrong is the one thing this screen must not cause. The row gives
+     the column exactly the width the characters need instead. */
+  white-space: nowrap;
 }
 
-/* Pushed right so the buttons line up down the list however long the note is. */
-.plate-note {
-  margin-left: auto;
-  font-size: 12px;
+/* A plate row sizes its first column to the plate rather than to the 96px
+   a thumbnail wants, because plates are 5 to 9 characters and a fixed
+   column either wastes space or breaks the longest ones in half. */
+.plate-event {
+  grid-template-columns: auto 1fr auto;
+}
+
+/* .event-label capitalises, which is right for "person" and "car" and
+   wrong for a name somebody typed: "Our car" is not "Our Car". */
+.plate-event .event-label {
+  text-transform: none;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .event-title {
@@ -838,4 +847,121 @@ button.btn:disabled {
   background: var(--bg-sunken);
   padding: 1px 5px;
   border-radius: 4px;
+}
+
+/* ---------- phones ----------
+ *
+ * Magpie is opened on a phone more than anywhere else: the reason to look
+ * at it is that something happened at the door, and the thing in your hand
+ * is a phone. Until 3.5.0 the only breakpoint was 1040px, so at 390px the
+ * page was 608px wide — the topbar alone forced it, and Plates and System
+ * sat off the right edge where no amount of tapping would reach them.
+ */
+@media (max-width: 560px) {
+  /* The cause of the overflow. Everything here sat on one unwrapping row. */
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 12px;
+    gap: 8px 12px;
+  }
+
+  /* Wrapped onto as many rows as it takes, rather than scrolled sideways.
+     A scrolling tab strip hides tabs behind an affordance people miss, and
+     six short labels fit two rows comfortably. */
+  .tabs {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .tab {
+    padding: 8px 12px;
+    /* A finger is about 44px. These were 33px high. */
+    min-height: 40px;
+  }
+
+  .topbar-right {
+    font-size: 12px;
+    gap: 10px;
+  }
+
+  main {
+    padding: 12px;
+  }
+
+  /* 320px plus 24px of padding does not fit a 390px phone, so the grid fell
+     back to one column with the card overflowing rather than shrinking. */
+  .grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .panel-head {
+    padding: 11px 12px;
+  }
+
+  /* The 96px thumbnail column is a third of the width on a phone. The rows
+     become two lines instead: picture and text, then the buttons under
+     them, which is also what makes the buttons big enough to hit. */
+  .event {
+    grid-template-columns: 64px 1fr;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .event > .row-actions,
+  .event > .filters {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .event-thumb {
+    width: 64px;
+  }
+
+  .plate-chip {
+    font-size: 11.5px;
+    letter-spacing: 0.03em;
+    padding: 6px 5px;
+  }
+
+  .plate-event {
+    grid-template-columns: auto 1fr;
+  }
+
+  .btn {
+    min-height: 40px;
+  }
+
+  .btn-small {
+    min-height: 34px;
+  }
+
+  /* Inputs below 16px make iOS zoom the whole page on focus, which then
+     leaves it zoomed and scrolled sideways. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .filters {
+    flex-wrap: wrap;
+  }
+
+  .empty {
+    padding: 32px 16px;
+  }
+
+  /* A last resort, not the fix. Every known cause of sideways scroll is
+     handled above; this stops an unnoticed one from making the page
+     draggable, which on a phone reads as the app being broken. Scoped to
+     phones on purpose: on a desktop a horizontal scrollbar is a useful
+     signal that something is too wide, and hiding it hides the bug. */
+  body {
+    overflow-x: hidden;
+  }
 }
