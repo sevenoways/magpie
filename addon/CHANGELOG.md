@@ -9,58 +9,7 @@ at the time.
 
 ## 3.0.0
 
-Magpie records again.
-
-2.0 took recording out, and the commit that did it was right: Magpie wrote a
-second copy of footage the Reolink was already keeping, about 4 GB an hour
-for two channels, which filled a 500 GB share and then broke detection,
-snapshots and face recognition with ENOSPC on every write. Retention by age
-could not prevent that, because the calendar does not care how fast the
-footage is arriving.
-
-That was the right decision while the NVR was the only recorder. It stops
-being the right decision the moment you want to replace the NVR.
-
-### Added
-
-- **Continuous recording**, off by default. Footage is written by its own
-  stream-copy process on the main stream, so it costs almost no CPU and
-  nothing in the detection path can reach it: a detector that falls behind
-  or a face pass that throws costs frames, never footage.
-
-- **A free-space floor**, which is what makes recording safe to have back.
-  Below `recording_min_free_gb` (25 GB by default) Magpie deletes its oldest
-  footage, and if that is still not enough it stops recording and says so in
-  the log. Footage yields first and alone, because it is the only thing
-  Magpie writes that comes back on its own simply by waiting; faces,
-  snapshots and notifications keep working throughout. Recording resumes by
-  itself when there is room.
-
-  A disk that will not answer — a NAS that has gone away — is treated as "do
-  not know", not as "full", so a share that hiccups does not stop recording.
-
-- **Two retention clocks.** Ordinary footage is kept for
-  `recording_retain_days`; footage overlapping a detection event is kept for
-  `retain_event_days` instead. That is the cheap way to hold the moments
-  that mattered for a month and an empty driveway for a few days.
-
-- **`recording_dir`**, because footage is the one thing here measured in
-  hundreds of gigabytes and the machine Magpie runs on rarely has them. Point
-  it at a NAS.
-
-- Per-camera overrides under a camera's `record:`, as `motion:` and
-  `detect:` already had.
-
-### Notes
-
-- Upgrading changes nothing until you switch `recording` on. The default is
-  off on purpose: a default of true would silently start writing hundreds of
-  gigabytes a week on every installation that is happy as it is.
-- Clip extraction per event, the timeline, and playback in the dashboard are
-  not in this release. This release writes and prunes footage; it does not
-  yet let you watch it from Magpie.
-- Sizing, measured on these two channels: about 4 GB an hour for the pair,
-  so roughly 96 GB a day and a terabyte every eleven days.
+- Record again, and stop before the disk is full
 
 ## 2.14.1
 
