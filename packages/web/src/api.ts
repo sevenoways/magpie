@@ -49,6 +49,13 @@ export interface DetectionEvent {
   personName?: string;
   /** How close that match was, 0..1. */
   personScore?: number;
+  /** Everyone recognised on this event, best first.
+   *
+   *  One event is one detection, not one person: a family walking up the
+   *  drive together is reported once and all of them belong on it.
+   *  {@link personName} is the first of these. Absent on events stored
+   *  before 3.8.0, so read it defensively. */
+  personNames?: { name: string; score?: number }[];
   /** The plate read off a vehicle on this event, if one was. */
   plateText?: string;
   /** The weakest character in that reading, 0..1. */

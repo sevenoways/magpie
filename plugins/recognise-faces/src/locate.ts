@@ -195,9 +195,11 @@ export function unletterbox(
 /**
  * The best match for a label.
  *
- * One box, not all of them: this opens a single event about a single person,
- * and the strongest detection is the one most likely to be the one the
- * camera was talking about.
+ * One box, not all of them. Kept for the callers that genuinely want a single
+ * answer — {@link allFor} is what the face hunt uses, and the difference
+ * between them cost a family their faces: three people walked up the drive
+ * together on 1 January 2027, this returned the one the detector happened to
+ * be surest about, and the other two were never looked at.
  */
 export function bestFor(
   results: ObjectDetectionResult[],
@@ -211,6 +213,66 @@ export function bestFor(
     if (!best || result.score > best.score) best = result;
   }
   return best;
+}
+
+/**
+ * Every match for a label, strongest first.
+ *
+ * A camera event names one kind of thing, not one thing: "person" on a drive
+ * is as often a family as it is somebody alone. The face hunt needs all of
+ * them, because the one the detector scores highest is chosen for being
+ * clearly a person — big, unoccluded, side-on — which is uncorrelated with,
+ * and sometimes the opposite of, having a face pointed at the lens.
+ */
+export function allFor(
+  results: ObjectDetectionResult[],
+  label: string,
+  minScore: number,
+): ObjectDetectionResult[] {
+  return results
+    .filter((result) => result.label === label && result.score >= minScore)
+    .sort((a, b) => b.score - a.score);
+}
+
+/** How much two boxes must overlap to be taken for the same body. */
+export const SAME_BODY_IOU = 0.4;
+
+/** Intersection over union, the usual way of asking "is that the same box?". */
+export function iou(a: BoundingBox, b: BoundingBox): number {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width);
+  const bottom = Math.min(a.y + a.height, b.y + b.height);
+  if (right <= x || bottom <= y) return 0;
+  const overlap = (right - x) * (bottom - y);
+  const union = a.width * a.height + b.width * b.height - overlap;
+  return union > 0 ? overlap / union : 0;
+}
+
+/**
+ * One box per body, out of sightings that may describe the same one twice.
+ *
+ * Slices overlap by design, so a person standing on a seam is found in both
+ * and arrives here as two boxes of the same body. Until the face hunt looked
+ * at more than one person this merge was free — keeping only the strongest
+ * box per frame collapsed the duplicates by accident. Now that every person
+ * is followed up, a duplicate is a whole wasted crop and recognition pass on
+ * somebody already being looked at, so it has to be done on purpose.
+ *
+ * Greedy and strongest-first, the same shape as non-maximum suppression:
+ * take the best remaining sighting, drop everything that overlaps it, repeat.
+ */
+export function mergeSightings<T extends { box: BoundingBox; score: number }>(
+  sightings: readonly T[],
+  minIou = SAME_BODY_IOU,
+): T[] {
+  const ranked = [...sightings].sort((a, b) => b.score - a.score);
+  const kept: T[] = [];
+  for (const sighting of ranked) {
+    if (kept.some((already) => iou(already.box, sighting.box) >= minIou)) continue;
+    kept.push(sighting);
+  }
+  return kept;
 }
 
 /** Decode a JPEG to the padded RGB square the detector wants. */

@@ -20,12 +20,17 @@ import {
   wholeFromJpeg,
   faceViewBox,
   headBox,
+  LIVE_MARGIN,
   pickFullStream,
   type Box,
   type Crop,
 } from './frames.js';
 import {
+  allFor,
   bestFor,
+  iou,
+  mergeSightings,
+  SAME_BODY_IOU,
   jpegSize,
   toRgb,
   unletterbox,
@@ -223,6 +228,29 @@ const MIN_FACE_FRACTION = 0.12;
  * only place to stop it is here, where the person's size is still known.
  */
 const MIN_PERSON_FRACTION = 0.04;
+/**
+ * Smallest the head crop may be, in real pixels of the source frame, before
+ * there is no point looking for a face in it.
+ *
+ * The crop is enlarged to {@link CROP_WIDTH} whatever its real size, so this
+ * is really a ceiling on how much of what the models see was invented by the
+ * upscale rather than seen by the camera. 320px is a shade under half of 640,
+ * so the worst crop that gets through is enlarged a little over twice.
+ *
+ * Chosen to match what {@link MIN_PERSON_FRACTION} already allowed on an
+ * ordinary 2560x1440 camera — four per cent of that frame is a body about
+ * 102px wide, which works out at a head crop of roughly 314px — so nothing
+ * that used to be rejected there is accepted now. What changes is the
+ * panoramic camera, where the same fraction was eight per cent of a much
+ * bigger picture and was rejecting head crops of 380px and more.
+ *
+ * The reason the old gate existed has not gone away: a crop enlarged from
+ * nothing still produces a perfectly well-formed embedding of nobody, which
+ * still occasionally lands near somebody in the household. This moves the
+ * line to where the real detail actually runs out instead of lowering it.
+ */
+const MIN_HEAD_PIXELS = 320;
+
 
 /** See FaceSettings.minScore: above a car's front end, below a real face. */
 export const DEFAULT_MIN_SCORE = 0.8;
@@ -282,11 +310,35 @@ const LOCATE_FRAMES = 12;
  */
 const LOCATE_TRIES = 3;
 
+/**
+ * The most people in one frame to follow up.
+ *
+ * A doorway holds a family; a street holds a crowd, and a crowd at this
+ * camera's distance is a row of smudges that the gates below would throw out
+ * one at a time at the cost of a crop each. Four covers everyone who has ever
+ * walked up this drive together and puts a ceiling on the rest.
+ */
+const LOCATE_SUBJECTS = 4;
+
+/**
+ * The most crops one event may pay for, across everybody in it.
+ *
+ * {@link LOCATE_TRIES} frames each of {@link LOCATE_SUBJECTS} people would be
+ * twelve recognition passes for one event, which is how a fix for a missed
+ * face turns into a pipeline that runs behind. Six is two good looks at a
+ * couple, or one look at each of four — and the hunt stops at the first face
+ * it can put a name to, so the full budget is only ever spent on the events
+ * that were failing anyway.
+ */
+const LOCATE_BUDGET = 6;
+
 /** One frame, and where in it somebody was found. */
 interface Placement {
   box: BoundingBox;
   frame: WarmFrame;
   score: number;
+  /** Which body this is a sighting of. Sightings of one person share it. */
+  subject: number;
 }
 /** Good enough to stop looking at further frames. */
 const LOCATE_ENOUGH = 0.7;
@@ -553,6 +605,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const floor = this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE;
     const placed: Placement[] = [];
     let looked = 0;
+    /** Frames that held at least one clear person. Bounds the search. */
+    let framesSure = 0;
     // For the log: frame scarcity and frame *resolution* are different
     // problems with the same symptom, and the line could not tell them
     // apart until it said how the frame had been cut up.
@@ -569,7 +623,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // it, and three passes for the panoramic one that did.
       const tiles = tilesFor(size.width, size.height);
       slices = tiles.length;
-      let found: { box: BoundingBox; score: number } | undefined;
+      const sightings: { box: BoundingBox; score: number }[] = [];
 
       for (const tile of tiles) {
         const whole = tiles.length === 1;
@@ -585,27 +639,39 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           labels: [label],
         });
 
-        const hit = bestFor(results, label, floor);
-        if (!hit) continue;
-        // Back to the whole frame's coordinates before anything compares
-        // two sightings: a box from the third slice means nothing next to
-        // one from the first until both are in the same space.
-        const box = whole
-          ? unletterbox(hit.box, size.width, size.height)
-          : unTile(hit.box, tile, size.width, size.height);
-        if (!found || hit.score > found.score) found = { box, score: hit.score };
+        // Everyone in the slice, not just whoever scored highest. The box
+        // the detector is surest about belongs to whoever is biggest and
+        // least occluded, which says nothing about who is facing the lens.
+        for (const hit of allFor(results, label, floor)) {
+          // Back to the whole frame's coordinates before anything compares
+          // two sightings: a box from the third slice means nothing next to
+          // one from the first until both are in the same space.
+          const box = whole
+            ? unletterbox(hit.box, size.width, size.height)
+            : unTile(hit.box, tile, size.width, size.height);
+          sightings.push({ box, score: hit.score });
+        }
       }
 
-      if (found) {
-        placed.push({ box: found.box, frame, score: found.score });
+      // One entry per body. Slices overlap, so somebody on a seam is in this
+      // list twice, and two crops of one person is two wasted passes.
+      const people = mergeSightings(sightings).slice(0, LOCATE_SUBJECTS);
+      for (const person of people) {
+        placed.push({ box: person.box, frame, score: person.score, subject: -1 });
       }
+      if (people.some((person) => person.score >= LOCATE_ENOUGH)) framesSure += 1;
+
       // No point paying for more frames once enough are clearly right.
       //
       // Enough rather than one: until 2.11.0 this stopped at the first
       // confident frame, which made the alternatives the face hunt now
       // wants impossible to have. The cost is bounded the same way — a
       // clear person still stops the loop, just a couple of frames later.
-      if (placed.filter((p) => p.score >= LOCATE_ENOUGH).length >= LOCATE_TRIES) break;
+      //
+      // Counted in frames, not placements: a frame holding three people
+      // would otherwise fill this quota by itself and end the search after
+      // one frame, which is the opposite of what a group needs.
+      if (framesSure >= LOCATE_TRIES) break;
     }
 
     placed.sort((a, b) => b.score - a.score);
@@ -623,13 +689,57 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return [];
     }
 
+    // Which sightings are the same person seen in different frames.
+    //
+    // Strongest first, so a subject is founded by the clearest view of it and
+    // the rest of that person's frames attach to it. People walking together
+    // stand apart in the frame, so overlap separates them; the same person a
+    // second later has barely moved, so overlap joins them.
+    const subjects: BoundingBox[] = [];
+    for (const placement of placed) {
+      let subject = subjects.findIndex((box) => iou(box, placement.box) >= SAME_BODY_IOU);
+      if (subject < 0) {
+        subject = subjects.length;
+        subjects.push(placement.box);
+      }
+      placement.subject = subject;
+    }
+
+    // What order to work through them in, which differs by what is being
+    // looked for.
+    //
+    // People: round robin — the best view of each person before the
+    // second-best view of any of them. Everybody gets looked at before
+    // anybody gets looked at twice, which is the whole point.
+    //
+    // Vehicles: one car at a time, every frame of it together. A plate has
+    // to be read the same way twice before Magpie will say it, and two
+    // readings only agree when they are of the same car, so interleaving
+    // cars would hand each of them single frames that can never agree. The
+    // gain here is the second car rather than the second look: a drive with
+    // two cars in it used to have one plate read and the other ignored.
+    const byRank: Placement[] = [];
+    for (let rank = 0; ; rank += 1) {
+      const round = subjects
+        .map((_, subject) => placed.filter((p) => p.subject === subject)[rank])
+        .filter((p): p is Placement => Boolean(p));
+      if (!round.length) break;
+      byRank.push(...round);
+    }
+    const order =
+      label === 'person'
+        ? byRank
+        : subjects.flatMap((_, subject) => placed.filter((p) => p.subject === subject));
+
     const gap = Math.round((best.frame.at - event.startedAt) / 100) / 10;
     host.log.info(
-      `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%, ` +
+      `placed ${subjects.length === 1 ? `the ${label}` : `${subjects.length} ${label}s`} ` +
+        `on ${event.cameraId} at ${Math.round(best.score * 100)}%, ` +
         `on the frame ${gap >= 0 ? '+' : ''}${gap}s from the event ` +
-        `(of ${looked} looked at in ${slices} slice(s) each, ${placed.length} with somebody in)`,
+        `(of ${looked} looked at in ${slices} slice(s) each, ${placed.length} sighting(s) ` +
+        `of ${subjects.length} body(s), following up ${Math.min(order.length, LOCATE_BUDGET)})`,
     );
-    return placed.slice(0, LOCATE_TRIES);
+    return order.slice(0, LOCATE_BUDGET);
   }
 
   private async examineLive(event: FaceEvent): Promise<void> {
@@ -734,12 +844,18 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // highest-scoring frame, found no face, and stopped — with two perfectly
     // good frames of the same person still in hand.
     //
-    // Stops at the first frame that yields a face, so the common case still
-    // costs one crop and one pass.
-    let tries: Array<{ box: BoundingBox; frame: WarmFrame | undefined; score: number }> =
+    // Stops at the first frame that yields a face *for that person*, so one
+    // person alone still costs one crop and one pass — but a group is worked
+    // through until everybody in it has been accounted for. See the loop.
+    let tries: Array<{
+      box: BoundingBox;
+      frame: WarmFrame | undefined;
+      score: number;
+      subject: number;
+    }> =
       placements.length
       ? placements
-      : [{ box, frame: warm, score: 0 }];
+      : [{ box, frame: warm, score: 0, subject: 0 }];
 
     // A plate has to be read the same way twice before Magpie will say it,
     // so one frame is not a reduced chance of a plate — it is no chance at
@@ -751,18 +867,36 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     if (event.label !== 'person' && this.plates && tries.length < 2) {
       const frames = this.warm?.nearestMany(event.cameraId, event.startedAt, LOCATE_FRAMES) ?? [];
       if (frames.length > 1) {
-        tries = frames.slice(0, LOCATE_TRIES).map((frame) => ({ box, frame, score: 0 }));
+        tries = frames
+          .slice(0, LOCATE_TRIES)
+          .map((frame) => ({ box, frame, score: 0, subject: 0 }));
       }
     }
+    // Who has already been accounted for.
+    //
+    // Per body, not per event. Until 3.8.0 the first face found ended the
+    // whole hunt, which is correct for one person walking up and wrong for
+    // every other case: on 1 January 2027 a family of three walked up the
+    // drive, and even with all three located, naming any one of them would
+    // have stopped Magpie looking at the other two. Further frames of
+    // somebody already recognised are the thing worth skipping; further
+    // people are the thing worth paying for.
+    const done = new Set<number>();
+    const bodies = new Set(tries.map((attempt) => attempt.subject)).size;
     for (let i = 0; i < tries.length; i += 1) {
       const attempt = tries[i]!;
+      if (done.has(attempt.subject)) continue;
       const got =
         event.label === 'person'
           ? await this.attemptFace(event, attempt.box, attempt.frame, stream, ffmpegPath)
           : attempt.frame
             ? await this.attemptPlate(event, attempt.box, attempt.frame)
             : false;
-      if (got) return;
+      if (got) {
+        done.add(attempt.subject);
+        if (done.size >= bodies) return;
+        continue;
+      }
       if (i + 1 < tries.length) {
         // Named for what was being looked for, because "no face" on a car
         // event is the kind of log line that sends somebody debugging the
@@ -905,11 +1039,37 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     if (!this.host) return false;
 
     // Too far away to have a face, so do not invent one.
-    if (box.width < MIN_PERSON_FRACTION) {
+    //
+    // Measured in real pixels where the frame's size is known, because a
+    // fraction of the frame's width is not a fact about the person. This
+    // camera records 5120 across: four per cent of it is a body 205px wide
+    // and a head crop of nearly 400px, which is a real picture of a real
+    // face, and the gate was throwing it away. The same four per cent on a
+    // 2560-wide camera is half that and genuinely nothing. One number cannot
+    // mean both, and the one that matters downstream is how much the crop
+    // has to be enlarged to fill {@link CROP_WIDTH} — so that is what this
+    // asks about now. See {@link MIN_HEAD_PIXELS}.
+    const head = headBox(box);
+    const frameHeight = warm ? (jpegSize(warm.jpeg)?.height ?? 0) : 0;
+    const headPixels = frameHeight
+      ? Math.round(Math.min(1, head.height * (1 + 2 * LIVE_MARGIN)) * frameHeight)
+      : 0;
+    if (headPixels) {
+      if (headPixels < MIN_HEAD_PIXELS) {
+        this.host.log.debug(
+          `nobody to recognise on ${event.id}: the head crop would be ` +
+            `${headPixels}px of real picture, under ${MIN_HEAD_PIXELS}px ` +
+            `(the person is ${(box.width * 100).toFixed(1)}% of the frame wide)`,
+        );
+        return false;
+      }
+    } else if (box.width < MIN_PERSON_FRACTION) {
+      // No frame in hand to measure, so fall back to the old fraction. It is
+      // the wrong unit, but wrong and strict beats unbounded.
       this.host.log.debug(
         `nobody to recognise on ${event.id}: the person is ` +
           `${(box.width * 100).toFixed(1)}% of the frame wide, under ` +
-          `${MIN_PERSON_FRACTION * 100}%`,
+          `${MIN_PERSON_FRACTION * 100}% (no held frame to measure in pixels)`,
       );
       return false;
     }
@@ -927,7 +1087,6 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return false;
     }
 
-    const head = headBox(box);
     let image: Crop;
     let from: string;
     if (warm) {

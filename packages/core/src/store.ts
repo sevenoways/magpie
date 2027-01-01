@@ -3,12 +3,27 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { DetectionEvent, Logger } from '@magpie/sdk';
 
+/** One person recognised on an event, and how close the match was. */
+export interface RecognisedPerson {
+  name: string;
+  /** 0..1. Absent where the match was recorded without one. */
+  score?: number;
+}
+
 export interface StoredEvent extends DetectionEvent {
   snapshotPath?: string;
-  /** Who Magpie recognised on this event, if anyone. */
+  /** Who Magpie recognised on this event, if anyone. The best-scoring of
+   *  {@link personNames}, kept as its own field because almost everything
+   *  that shows an event wants exactly one name. */
   personName?: string;
   /** How close that match was, 0..1. */
   personScore?: number;
+  /** Everyone recognised on this event, best first.
+   *
+   *  One event is one detection, not one person: the camera reports a family
+   *  walking up the drive once, and all of them belong on it. Empty for
+   *  events from before 3.8.0 and for events with nobody recognised. */
+  personNames: RecognisedPerson[];
   /** The plate read off a vehicle on this event, if one was. */
   plateText?: string;
   /** The weakest character in that reading, 0..1. */
@@ -40,6 +55,7 @@ interface EventRow {
   snapshot_path: string | null;
   person_name: string | null;
   person_score: number | null;
+  person_names: string | null;
   plate_text: string | null;
   plate_score: number | null;
   plate_name: string | null;
@@ -122,6 +138,7 @@ export class EventStore {
         snapshot_path TEXT,
         person_name   TEXT,
         person_score  REAL,
+        person_names  TEXT,
         plate_text    TEXT,
         plate_score   REAL,
         plate_name    TEXT
@@ -144,6 +161,18 @@ export class EventStore {
     const have = new Set(columns.map((c) => c.name));
     if (!have.has('person_name')) this.db.exec('ALTER TABLE events ADD COLUMN person_name TEXT');
     if (!have.has('person_score')) this.db.exec('ALTER TABLE events ADD COLUMN person_score REAL');
+    // person_names arrived in 3.8.0, when the face hunt stopped giving up
+    // after the first face it found. One column rather than a table of its
+    // own, and JSON rather than a delimiter, for the same reasons `zones`
+    // and `box` are: a name is free text and may hold a comma, the set is
+    // read whole or not at all, and node:sqlite is not guaranteed to have
+    // been built with the JSON functions a join would want.
+    //
+    // person_name is still the best-scoring of them. Everything that reads
+    // an event — the list, the badge, clearPerson's WHERE — goes on working
+    // unchanged and says what it always said, which is why this is an extra
+    // column and not a replacement for that one.
+    if (!have.has('person_names')) this.db.exec('ALTER TABLE events ADD COLUMN person_names TEXT');
     // The plate columns arrived in 3.3.0, for the same reason and by the
     // same route. plate_name is stored rather than looked up at read time
     // so that the events list still says what it said at the time: renaming
@@ -163,8 +192,74 @@ export class EventStore {
    *  carrying a name it does not know and clearing one it does. */
   setPerson(id: string, name: string | undefined, score: number | undefined): void {
     this.db
-      .prepare('UPDATE events SET person_name = ?, person_score = ? WHERE id = ?')
-      .run(name ?? null, score ?? null, id);
+      .prepare('UPDATE events SET person_name = ?, person_score = ?, person_names = ? WHERE id = ?')
+      .run(name ?? null, score ?? null, name ? JSON.stringify([{ name, score }]) : null, id);
+  }
+
+  /** Add someone to an event that may already have somebody on it.
+   *
+   *  This is what a recognised face calls, in place of setPerson, because
+   *  one event is one *detection*, not one person: a family walks up the
+   *  drive together and the camera reports it once. Before 3.8.0 the third
+   *  face to be recognised overwrote the second, which overwrote the first,
+   *  and the event ended up claiming whoever happened to be looked at last.
+   *
+   *  Idempotent on (event, name) and keeps the better score, because the
+   *  same person is often recognised in two of the frames tried and the
+   *  event should not then list them twice. */
+  addPerson(id: string, name: string, score: number | undefined): void {
+    const people = this.peopleOn(id).filter((person) => person.name !== name);
+    const had = this.peopleOn(id).find((person) => person.name === name);
+    people.push({ name, score: Math.max(score ?? 0, had?.score ?? 0) || undefined });
+    this.writePeople(id, people);
+  }
+
+  /** Everyone recorded on an event, best first. */
+  peopleOn(id: string): RecognisedPerson[] {
+    const row = this.db.prepare('SELECT person_names FROM events WHERE id = ?').get(id) as
+      | { person_names: string | null }
+      | undefined;
+    return safeParse<RecognisedPerson[]>(row?.person_names ?? '[]', []);
+  }
+
+  /** Store a set of people on an event, keeping person_name in step.
+   *
+   *  person_name is the best-scoring of them. It is not redundant: it is
+   *  what the events list shows, what the badge reads, and what clearPerson
+   *  matches on, none of which were taught about the list and none of which
+   *  need to be. */
+  private writePeople(id: string, people: RecognisedPerson[]): void {
+    const ranked = [...people].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    const best = ranked[0];
+    this.db
+      .prepare('UPDATE events SET person_name = ?, person_score = ?, person_names = ? WHERE id = ?')
+      .run(
+        best?.name ?? null,
+        best?.score ?? null,
+        ranked.length ? JSON.stringify(ranked) : null,
+        id,
+      );
+  }
+
+  /** Take a name off every event that lists it, and say how many changed.
+   *
+   *  The companion to clearPerson's UPDATE: that one can only see the single
+   *  best name, so on its own it would leave a forgotten person still named
+   *  in the list behind it. Done in JavaScript rather than SQL because the
+   *  column is JSON and node:sqlite may have no JSON functions. */
+  private dropFromLists(keep: (name: string) => boolean): number {
+    const rows = this.db
+      .prepare('SELECT id, person_names FROM events WHERE person_names IS NOT NULL')
+      .all() as { id: string; person_names: string | null }[];
+    let changed = 0;
+    for (const row of rows) {
+      const people = safeParse<RecognisedPerson[]>(row.person_names ?? '[]', []);
+      const left = people.filter((person) => keep(person.name));
+      if (left.length === people.length) continue;
+      this.writePeople(row.id, left);
+      changed += 1;
+    }
+    return changed;
   }
 
   /** Record the plate read on an event.
@@ -267,10 +362,14 @@ export class EventStore {
    *  people who share a name share this, which is the right answer anyway:
    *  the badge says the name, so clearing the name clears what was shown. */
   clearPerson(name: string): number {
+    // The list first: writePeople rewrites person_name from whoever is left,
+    // so an event that held this person and somebody else keeps the somebody
+    // else rather than going blank.
+    const pruned = this.dropFromLists((listed) => listed !== name);
     const result = this.db
       .prepare('UPDATE events SET person_name = NULL, person_score = NULL WHERE person_name = ?')
       .run(name);
-    return Number(result.changes ?? 0);
+    return Math.max(pruned, Number(result.changes ?? 0));
   }
 
   /** Take off any name that is not in the list, and say how many.
@@ -280,11 +379,13 @@ export class EventStore {
    *  known, so nothing can be claimed. The caller is responsible for not
    *  calling it when it merely failed to read its own file. */
   keepOnlyPeople(names: string[]): number {
+    const allowed = new Set(names);
+    const pruned = this.dropFromLists((listed) => allowed.has(listed));
     if (!names.length) {
       const all = this.db
         .prepare('UPDATE events SET person_name = NULL, person_score = NULL WHERE person_name IS NOT NULL')
         .run();
-      return Number(all.changes ?? 0);
+      return Math.max(pruned, Number(all.changes ?? 0));
     }
     const holes = names.map(() => '?').join(', ');
     const result = this.db
@@ -293,7 +394,7 @@ export class EventStore {
          WHERE person_name IS NOT NULL AND person_name NOT IN (${holes})`,
       )
       .run(...names);
-    return Number(result.changes ?? 0);
+    return Math.max(pruned, Number(result.changes ?? 0));
   }
 
   /** Insert or update an event. Called on every new/update/end transition, so
@@ -443,6 +544,7 @@ function rowToEvent(row: EventRow): StoredEvent {
     snapshotPath: row.snapshot_path ?? undefined,
     personName: row.person_name ?? undefined,
     personScore: row.person_score ?? undefined,
+    personNames: safeParse<RecognisedPerson[]>(row.person_names ?? '[]', []),
     plateText: row.plate_text ?? undefined,
     plateScore: row.plate_score ?? undefined,
     plateName: row.plate_name ?? undefined,

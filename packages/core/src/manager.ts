@@ -134,8 +134,15 @@ export class CameraManager {
     });
 
     bus.on('face.recognised', ({ eventId, name, similarity }) => {
+      // The payload is shared with face.unknown, where there is no name by
+      // definition. A recognised face always has one; this is the type
+      // being honest rather than a case that happens.
+      if (!name) return;
       try {
-        store.setPerson(eventId, name, similarity);
+        // Added, not set: a person event can carry several people, and the
+        // face hunt now follows up each of them. Setting would mean the last
+        // one recognised erased the rest.
+        store.addPerson(eventId, name, similarity);
       } catch (err) {
         log.warn(`could not record ${name} on ${eventId}: ${(err as Error).message}`);
       }

@@ -136,14 +136,23 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                     {/* The name, where there is one. Reading a list of
                         "Person 91%" tells you the camera worked; it does not
                         tell you whether to get up. */}
-                    {event.personName && (
-                      <span className="badge badge-person">
-                        {event.personName}
-                        {event.personScore === undefined
+                    {/* One badge each. Three people walked up this drive on
+                        1 January 2027 and the row could only ever have said
+                        one name, which is a row that quietly misreports who
+                        was at the door. */}
+                    {(event.personNames?.length
+                      ? event.personNames
+                      : event.personName
+                        ? [{ name: event.personName, score: event.personScore }]
+                        : []
+                    ).map((person) => (
+                      <span key={person.name} className="badge badge-person">
+                        {person.name}
+                        {person.score === undefined
                           ? ''
-                          : ` ${Math.round(event.personScore * 100)}%`}
+                          : ` ${Math.round(person.score * 100)}%`}
                       </span>
-                    )}
+                    ))}
                     {/* The plate, on the same reasoning as the name above:
                         "Car 88%" says the camera worked, "Our car" says
                         whether to look up. The characters show when nobody
@@ -204,10 +213,18 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                 <>
                   <dt>Recognised</dt>
                   <dd>
-                    {selected.personName}
-                    {selected.personScore === undefined
-                      ? ''
-                      : ` · ${(selected.personScore * 100).toFixed(0)}% match`}
+                    {(selected.personNames?.length
+                      ? selected.personNames
+                      : [{ name: selected.personName, score: selected.personScore }]
+                    )
+                      .map(
+                        (person) =>
+                          person.name +
+                          (person.score === undefined
+                            ? ''
+                            : ` · ${(person.score * 100).toFixed(0)}% match`),
+                      )
+                      .join(', ')}
                   </dd>
                 </>
               )}
