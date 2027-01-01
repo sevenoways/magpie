@@ -9,38 +9,7 @@ at the time.
 
 ## 2.14.0
 
-### Added
-
-- Magpie asks the NVR directly, instead of only waiting to be told by Home
-  Assistant. The old chain was
-
-      NVR -> ONVIF push -> Home Assistant -> websocket -> Magpie
-
-  and the first arrow is a callback the camera makes to an address Home
-  Assistant guessed. On 1 January that guess went stale twice in one
-  morning: people walked past, neither motion nor AI reached Home
-  Assistant, and Magpie's log was empty because nobody had told it
-  anything. Reloading the integration fixed it for twenty minutes.
-
-  Magpie now also polls the NVR's own API once a second per channel.
-  Polling has no subscription to expire and no callback URL to go wrong
-  when a server moves — Magpie asks, so Magpie finds out.
-
-  Both paths run at once and raise events through the same code, which
-  already refuses a second event for something it is already reporting. So
-  whichever hears first wins and the other does nothing. Home Assistant is
-  usually quicker; this one still answers when it has stopped.
-
-  No new configuration: the address, credentials and channel all come from
-  what the cameras are already streaming with. Turn it off with
-  `plugins["detect-reolink"].pollNvr: false`, or change the interval with
-  `pollMs`.
-
-### Changed
-
-- The detection log line says which path heard it — `(via the NVR)` or
-  `(via Home Assistant)` — so it is obvious at a glance when the Home
-  Assistant path has gone quiet again.
+- Ask the NVR ourselves rather than wait to be told
 
 ## 2.13.0
 
