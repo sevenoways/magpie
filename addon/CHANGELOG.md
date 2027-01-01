@@ -7,6 +7,47 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.10.0
+
+### Fixed
+
+- Faces are aligned before they are recognised. SFace was not trained on a
+  square cut around a head: it was trained on crops rotated, scaled and
+  shifted so that the eyes, nose and mouth corners land on five fixed spots,
+  and OpenCV's own wrapper treats that alignment as part of the model rather
+  than as a refinement.
+
+  Magpie was not doing it. The detector found five landmarks per face, they
+  were carried faithfully through every coordinate change, and then the crop
+  threw them away and cut an axis-aligned square. So the same person with
+  their head tilted was embedded as a different arrangement of features from
+  the same person facing square on, and the similarity between the two was
+  not the number the threshold was chosen against.
+
+  The crop is now a similarity transform onto the standard template, sampled
+  bilinearly because these faces are forty pixels across and being enlarged.
+  A similarity and not a full affine: six free parameters would hit the
+  template exactly by shearing the face into somebody else's proportions.
+  Landmarks that are implausible — eyes nearly on top of each other, a mouth
+  above them — fall back to the old square crop, and the log says how many
+  did.
+
+### Added
+
+- The light is measured on every face attempt and said in the log. A
+  night-time `0 face(s)` has two opposite causes that read identically: a
+  person lit from behind is a silhouette using thirty levels of grey, and a
+  person close enough for the camera's infrared is clipped to white with the
+  features already erased. The line now carries the mean, the range and the
+  share burnt out, so the two can be told apart without opening the crop.
+
+- A picture using only a narrow band of the range is stretched to use all of
+  it before either model sees it, which is the half of the above that code
+  can fix. Clipping is not recoverable and nothing here pretends otherwise;
+  that one is answered at the camera. A nearly flat picture is left alone,
+  because stretching twelve levels of grey to two hundred and fifty-five
+  reveals sensor noise in patches a detector is quite willing to call a face.
+
 ## 2.9.0
 
 - Let zones decide whether a face is worth looking for

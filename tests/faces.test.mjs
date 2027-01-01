@@ -37,6 +37,20 @@ import {
 } from '../plugins/recognise-faces/dist/frames.js';
 import createFacePlugin, { spanOf } from '../plugins/recognise-faces/dist/index.js';
 import { zoneVerdict } from '../plugins/recognise-faces/dist/zones.js';
+import {
+  TEMPLATE_112,
+  alignedCrop,
+  landmarksUsable,
+  rollOf,
+  scaleOf,
+  similarityFrom,
+} from '../plugins/recognise-faces/dist/align.js';
+import {
+  MIN_RANGE,
+  describe as describeLight,
+  exposureOf,
+  stretch,
+} from '../plugins/recognise-faces/dist/light.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -814,4 +828,246 @@ test("a zone's own minimum area still turns somebody away", () => {
   assert.equal(verdict.allowed, false);
   assert.equal(verdict.zone, 'drive');
   assert.match(verdict.why, /under its 5.0%/);
+});
+
+
+/**
+ * Alignment.
+ *
+ * The step SFace assumes has happened and Magpie was not doing. Tested
+ * against transforms computed by hand, because a rotation that is a few
+ * degrees out does not fail — it just makes everybody resemble everybody
+ * else, slowly, in a gallery nobody is watching.
+ */
+
+/** Apply a known rotation, scale and shift to a point. */
+function turn(point, degrees, scale, shift) {
+  const r = (degrees * Math.PI) / 180;
+  return {
+    x: scale * (point.x * Math.cos(r) - point.y * Math.sin(r)) + shift.x,
+    y: scale * (point.x * Math.sin(r) + point.y * Math.cos(r)) + shift.y,
+  };
+}
+
+const SQUARE = [
+  { x: 0, y: 0 },
+  { x: 10, y: 0 },
+  { x: 10, y: 10 },
+  { x: 0, y: 10 },
+];
+
+test('the transform recovers a rotation, a scale and a shift it was given', () => {
+  const moved = SQUARE.map((p) => turn(p, 30, 2.5, { x: 7, y: -3 }));
+  const found = similarityFrom(SQUARE, moved);
+
+  assert.ok(found);
+  assert.ok(Math.abs(scaleOf(found) - 2.5) < 1e-9, `scale was ${scaleOf(found)}`);
+  assert.ok(Math.abs(rollOf(found) - 30) < 1e-9, `roll was ${rollOf(found)}`);
+  assert.ok(Math.abs(found.tx - 7) < 1e-9);
+  assert.ok(Math.abs(found.ty - -3) < 1e-9);
+});
+
+test('the transform never mirrors a face', () => {
+  // The same square, flipped left for right. A full affine fit would match
+  // this exactly with a negative determinant; a similarity cannot, and must
+  // not pretend to.
+  const mirrored = SQUARE.map((p) => ({ x: -p.x, y: p.y }));
+  const found = similarityFrom(SQUARE, mirrored);
+
+  assert.ok(found);
+  // Best a rotation can do with a reflection is give up and shrink.
+  assert.ok(scaleOf(found) < 1e-9, `scale was ${scaleOf(found)}`);
+});
+
+test('the transform refuses landmarks piled on one spot', () => {
+  const heap = [
+    { x: 4, y: 4 },
+    { x: 4, y: 4 },
+    { x: 4, y: 4 },
+  ];
+  assert.equal(similarityFrom(heap, heap), undefined);
+});
+
+/**
+ * A black image with a bright dot at each landmark.
+ *
+ * Three pixels across, not one. The crop under test enlarges twofold, so it
+ * samples the source every other pixel — a single-pixel dot can fall exactly
+ * between two samples and vanish, which says nothing about whether the
+ * transform was right.
+ */
+function imageWithDots(width, height, points) {
+  const data = new Uint8Array(width * height * 3);
+  for (const point of points) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const x = Math.round(point.x) + dx;
+        const y = Math.round(point.y) + dy;
+        if (x < 0 || y < 0 || x >= width || y >= height) continue;
+        const at = (y * width + x) * 3;
+        data[at] = 255;
+        data[at + 1] = 255;
+        data[at + 2] = 255;
+      }
+    }
+  }
+  return { data, width, height };
+}
+
+test('an aligned crop puts the landmarks where the template says', () => {
+  // Landmarks that are the template itself, turned 20 degrees, doubled, and
+  // pushed into the middle of a bigger picture. Aligning has to undo all of
+  // that and land them back on the template.
+  const placed = TEMPLATE_112.map((p) => turn(p, 20, 2, { x: 40, y: 30 }));
+  const image = imageWithDots(400, 400, placed);
+
+  const crop = alignedCrop(image, placed, 112);
+  assert.ok(crop);
+
+  const plane = 112 * 112;
+  for (const [index, spot] of TEMPLATE_112.entries()) {
+    // Bilinear spreads one source pixel over up to four, so look for the
+    // brightest pixel within a couple of the expected spot rather than an
+    // exact hit.
+    let best = 0;
+    for (let dy = -2; dy <= 2; dy += 1) {
+      for (let dx = -2; dx <= 2; dx += 1) {
+        const x = Math.round(spot.x) + dx;
+        const y = Math.round(spot.y) + dy;
+        if (x < 0 || y < 0 || x >= 112 || y >= 112) continue;
+        best = Math.max(best, crop[plane + y * 112 + x]);
+      }
+    }
+    assert.ok(best > 20, `landmark ${index} did not land near ${spot.x},${spot.y} (best ${best})`);
+  }
+});
+
+test('an aligned crop of a face outside the picture is black, not invented', () => {
+  const away = TEMPLATE_112.map((p) => ({ x: p.x + 900, y: p.y + 900 }));
+  const crop = alignedCrop({ data: new Uint8Array(100 * 100 * 3), width: 100, height: 100 }, away, 112);
+
+  assert.ok(crop);
+  assert.ok(crop.every((value) => value === 0));
+});
+
+const facingCamera = {
+  x: 0,
+  y: 0,
+  width: 40,
+  height: 40,
+  score: 0.9,
+  landmarks: [
+    { x: 12, y: 15 },
+    { x: 28, y: 15 },
+    { x: 20, y: 23 },
+    { x: 14, y: 31 },
+    { x: 26, y: 31 },
+  ],
+};
+
+test('a face looking at the camera has landmarks worth aligning to', () => {
+  assert.equal(landmarksUsable(facingCamera), true);
+});
+
+test('a face turned almost fully away does not', () => {
+  const side = {
+    ...facingCamera,
+    landmarks: facingCamera.landmarks.map((p, i) => (i === 1 ? { x: 14, y: 15 } : p)),
+  };
+  assert.equal(landmarksUsable(side), false);
+});
+
+test('landmarks with the mouth above the eyes are a bad detection, not a handstand', () => {
+  const upsideDown = {
+    ...facingCamera,
+    landmarks: [
+      { x: 12, y: 31 },
+      { x: 28, y: 31 },
+      { x: 20, y: 23 },
+      { x: 14, y: 15 },
+      { x: 26, y: 15 },
+    ],
+  };
+  assert.equal(landmarksUsable(upsideDown), false);
+});
+
+/**
+ * Exposure.
+ *
+ * Half of this is the stretch and half is the measurement. The measurement
+ * is the part that matters most: a night-time `0 face(s)` has two opposite
+ * causes and the log could not say which.
+ */
+
+/** An image whose every pixel sits at one grey level, plus optional extremes. */
+function greyImage(level, { width = 64, height = 64, white = 0 } = {}) {
+  const data = new Uint8Array(width * height * 3).fill(level);
+  for (let i = 0; i < white; i += 1) {
+    data[i * 3] = 255;
+    data[i * 3 + 1] = 255;
+    data[i * 3 + 2] = 255;
+  }
+  return { data, width, height };
+}
+
+/** An image spanning low to high evenly, row by row. */
+function rampImage(low, high, { width = 64, height = 64 } = {}) {
+  const data = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y += 1) {
+    const level = Math.round(low + ((high - low) * y) / (height - 1));
+    for (let x = 0; x < width; x += 1) {
+      const at = (y * width + x) * 3;
+      data[at] = level;
+      data[at + 1] = level;
+      data[at + 2] = level;
+    }
+  }
+  return { data, width, height };
+}
+
+test('a face in shadow is measured as a narrow range low down', () => {
+  const exposure = exposureOf(rampImage(8, 48));
+
+  assert.ok(exposure.mean > 8 && exposure.mean < 48, `mean was ${exposure.mean}`);
+  assert.ok(exposure.high - exposure.low < 60);
+  assert.equal(exposure.clipped, 0);
+});
+
+test('a face the infrared has burnt out is measured as clipped', () => {
+  const exposure = exposureOf(greyImage(200, { white: 64 * 20 }));
+
+  assert.ok(exposure.clipped > 0.2, `clipped was ${exposure.clipped}`);
+});
+
+test('a shadowed picture is stretched to use the range', () => {
+  const dim = rampImage(8, 48);
+  const { image, applied } = stretch(dim, exposureOf(dim));
+
+  assert.equal(applied, true);
+  const after = exposureOf(image);
+  assert.ok(after.high - after.low > 200, `range was ${after.low}-${after.high}`);
+});
+
+test('a picture already using the range is handed back untouched', () => {
+  const bright = rampImage(0, 255);
+  const { image, applied } = stretch(bright, exposureOf(bright));
+
+  assert.equal(applied, false);
+  assert.equal(image, bright);
+});
+
+test('a near-flat picture is left alone rather than turned into noise', () => {
+  const flat = rampImage(30, 30 + MIN_RANGE - 4);
+  const { applied } = stretch(flat, exposureOf(flat));
+
+  assert.equal(applied, false);
+});
+
+test('the log line says which kind of night-time failure it was', () => {
+  const burnt = exposureOf(greyImage(200, { white: 64 * 20 }));
+  assert.match(describeLight(burnt, false), /burnt out/);
+
+  const shadow = exposureOf(rampImage(8, 48));
+  assert.doesNotMatch(describeLight(shadow, true), /burnt out/);
+  assert.match(describeLight(shadow, true), /stretched/);
 });

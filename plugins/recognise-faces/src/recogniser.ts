@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { decodeFaces, type Face, type YunetOutputs } from './yunet.js';
+import { alignedCrop, landmarksUsable } from './align.js';
+import { describe, exposureOf, stretch, type Exposure } from './light.js';
 import { normalise } from './people.js';
 
 /**
@@ -39,6 +41,26 @@ export interface RgbImage {
 export interface RecognisedFace extends Face {
   /** 128 numbers, length-normalised. */
   embedding: number[];
+  /**
+   * Whether the crop behind those numbers was aligned to the landmarks.
+   *
+   * Worth carrying rather than inferring, because an unaligned embedding is
+   * a weaker thing than an aligned one and a gallery holding both will match
+   * less well than one holding either. If these start coming back false in
+   * quantity, the detector's landmarks are the thing to look at.
+   */
+  aligned: boolean;
+}
+
+/** One run of the two models over one picture. */
+export interface FacePass {
+  faces: RecognisedFace[];
+  /** What the light was doing, for the log. */
+  exposure: Exposure;
+  /** Whether the range was stretched before either model saw it. */
+  stretched: boolean;
+  /** Both of the above, in words. */
+  light: string;
 }
 
 export class FaceRecogniser {
@@ -71,8 +93,15 @@ export class FaceRecogniser {
   }
 
   /** Find every face in an image and embed each one. */
-  async recognise(image: RgbImage, ort: OrtModule): Promise<RecognisedFace[]> {
+  async recognise(original: RgbImage, ort: OrtModule): Promise<FacePass> {
     if (!this.detector || !this.embedder) throw new Error('models are not loaded');
+
+    // Both models see the same pixels. Stretching only for the detector
+    // would find a face in the dark and then embed it from the dark frame,
+    // which is the worst of both: a sighting that never matches anybody.
+    const exposure = exposureOf(original);
+    const { image, applied } = stretch(original, exposure);
+    const light = describe(exposure, applied);
 
     const letterboxed = letterbox(image, DETECT_SIZE);
     const input = new ort.Tensor('float32', letterboxed.chw, [1, 3, DETECT_SIZE, DETECT_SIZE]);
@@ -91,8 +120,15 @@ export class FaceRecogniser {
     const results: RecognisedFace[] = [];
     for (const face of found) {
       // Back to the original image's coordinates before cropping from it.
-      const original = unletterbox(face, letterboxed);
-      const crop = cropFace(image, original, FACE_SIZE);
+      const placed = unletterbox(face, letterboxed);
+
+      // Aligned if the landmarks allow it, squared off if they do not. The
+      // fallback is the old behaviour and is worth keeping: a crop of the
+      // right head embedded imperfectly still beats no sighting at all.
+      const usable = landmarksUsable(placed);
+      const crop = usable
+        ? alignedCrop(image, placed.landmarks, FACE_SIZE)
+        : cropFace(image, placed, FACE_SIZE);
       if (!crop) continue;
 
       const faceTensor = new ort.Tensor('float32', crop, [1, 3, FACE_SIZE, FACE_SIZE]);
@@ -100,10 +136,10 @@ export class FaceRecogniser {
       const vector = embedded[this.embedder.outputNames[0]!]?.data;
       if (!vector) continue;
 
-      results.push({ ...original, embedding: normalise(vector) });
+      results.push({ ...placed, embedding: normalise(vector), aligned: usable });
     }
 
-    return results;
+    return { faces: results, exposure, stretched: applied, light };
   }
 }
 
@@ -166,6 +202,10 @@ export function unletterbox(face: Face, box: Letterboxed): Face {
 
 /**
  * Cut a face out and scale it to what the embedder expects.
+ *
+ * The fallback, for when the landmarks are not worth aligning to — see
+ * `align.ts`, which is the path a face normally takes now. Square and
+ * upright, so a tilted head stays tilted and is embedded that way.
  *
  * With a margin, because the detector's box stops at the hairline and SFace
  * was trained on crops with a little room around them. Without the margin

@@ -758,8 +758,11 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     if (this.settings.debugCrops) await this.keepDebugCrop(event, image, source);
 
     let faces;
+    let light;
     try {
-      faces = await this.recogniser.recognise(image, this.ort);
+      const pass = await this.recogniser.recognise(image, this.ort);
+      faces = pass.faces;
+      light = pass.light;
     } catch (err) {
       this.host.log.debug(`face recognition failed on ${event.id}: ${(err as Error).message}`);
       return;
@@ -772,9 +775,17 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // and a pipeline that was never running at all produced identical logs —
     // and there was no way to tell which picture, at which size, from which
     // source, the detector had actually been given.
+    // The light is in this line because a night-time `0 face(s)` has two
+    // opposite causes and the line could not tell them apart. A face in
+    // shadow reads as a narrow range low down; a face the infrared has burnt
+    // out reads as a high mean with a share clipped at white. The first is
+    // worth more code. The second is only ever fixed at the camera.
+    const howMany = faces.length === 0 ? 'no faces' : `${faces.length} face(s)`;
+    const unaligned = faces.filter((face) => !face.aligned).length;
     this.host.log.debug(
       `face pass on ${event.id} from ${source}: ` +
-        `${image.width}x${image.height}, ${faces.length} face(s)`,
+        `${image.width}x${image.height}, ${light}, ${howMany}` +
+        (unaligned ? ` (${unaligned} without usable landmarks)` : ''),
     );
 
     if (minFaceFraction > 0) {
