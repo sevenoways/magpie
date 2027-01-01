@@ -15,6 +15,8 @@ import {
   splitJpegs,
   nearestFrame,
   nearestFrames,
+  KEEP_FRAMES,
+  KEEP_MS,
   keepRecent,
   SEARCH_BEFORE_MS,
   SEARCH_AFTER_MS,
@@ -91,11 +93,29 @@ test('nearestFrame has nothing to offer before any frame has arrived', () => {
 });
 
 test('keepRecent bounds how many frames are held', () => {
-  const frames = Array.from({ length: 20 }, (_, i) => ({ at: 1_000 + i, jpeg: Buffer.from(String(i)) }));
-  const kept = keepRecent(frames, 1_020);
-  assert.ok(kept.length <= 6, `kept ${kept.length}`);
+  const frames = Array.from({ length: 40 }, (_, i) => ({ at: 1_000 + i, jpeg: Buffer.from(String(i)) }));
+  const kept = keepRecent(frames, 1_040);
+  // Against the constant, not a number copied from it: this assertion was
+  // written as `<= 6` and went red the day the cap was raised, which told
+  // us nothing about whether the bound still held.
+  assert.ok(kept.length <= KEEP_FRAMES, `kept ${kept.length}`);
   // The newest survive: those are the ones an event can still reach.
-  assert.equal(kept.at(-1).jpeg.toString(), '19');
+  assert.equal(kept.at(-1).jpeg.toString(), '39');
+});
+
+test('keepRecent drops frames older than the window but never the last one', () => {
+  const old = [{ at: 1_000, jpeg: Buffer.from('ancient') }];
+  assert.equal(keepRecent(old, 1_000 + KEEP_MS * 3).length, 1, 'one stale frame beats none');
+
+  const mixed = [
+    { at: 1_000, jpeg: Buffer.from('stale') },
+    { at: 1_000 + KEEP_MS, jpeg: Buffer.from('fresh') },
+  ];
+  // One past the window, not exactly on it: a frame whose age equals
+  // KEEP_MS is still inside, and asserting otherwise tests the wrong edge.
+  const kept = keepRecent(mixed, 1_000 + KEEP_MS + 1);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].jpeg.toString(), 'fresh');
 });
 
 test('keepRecent drops the stale but never empties the store', () => {

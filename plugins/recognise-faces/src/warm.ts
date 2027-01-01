@@ -73,13 +73,26 @@ type Bytes = Buffer<ArrayBufferLike>;
  *
  * These bound memory on a Raspberry Pi more than they bound time. A keyframe
  * of a 5120x1920 stream is most of a megabyte, and this runs per camera
- * beside Home Assistant on four gigabytes, so the count is what matters and
- * it is deliberately small. Six keyframes is twenty-odd seconds of history at
- * a typical four-second GOP and six seconds at the shortest, and the reach
- * actually needed is the few seconds detection runs behind the camera.
+ * beside Home Assistant, so the count is what matters.
+ *
+ * Six and thirty seconds were chosen for a four-gigabyte Raspberry Pi and a
+ * guessed four-second GOP. Both were wrong by 2.11.0. The box has sixteen
+ * gigabytes and Magpie uses under two, and this installation's camera turned
+ * out to have a far longer keyframe interval than four seconds: a real walk
+ * past the drive on 1 Jan 2027 had *one* frame to search, because the six
+ * held spanned well over the thirty seconds `keepRecent` would keep.
+ *
+ * So the cap is now the thing that bounds memory and the window is wide
+ * enough that a long GOP does not empty it. Sixteen held JPEGs per camera is
+ * a few tens of megabytes, which the old budget could not afford and this
+ * one does not notice.
+ *
+ * Note for the camera rather than the code: a shorter I-frame interval on
+ * the Reolink is worth more than any of this, because no amount of holding
+ * invents keyframes the camera never sent.
  */
-const KEEP_FRAMES = 6;
-const KEEP_MS = 30_000;
+export const KEEP_FRAMES = 16;
+export const KEEP_MS = 90_000;
 
 /** Longest a frame may be from the moment asked for and still be used. */
 export const NEAREST_MS = 6_000;
@@ -99,13 +112,19 @@ export const NEAREST_MS = 6_000;
  * before it spoke. Reaching forward past a few seconds mostly buys frames of
  * the drive after they have gone.
  *
- * Twenty seconds back is the span of six keyframes at a four-second GOP,
- * which is the point: until this existed the reach was six seconds, so three
- * of the six frames held could never be looked at. Raising the number of
- * frames examined in 2.4.0 changed nothing for exactly that reason — the
+ * Twenty seconds back was the span of six keyframes at a four-second GOP,
+ * which was the point: until this existed the reach was six seconds, so
+ * three of the six frames held could never be looked at. Raising the number
+ * of frames examined in 2.4.0 changed nothing for exactly that reason — the
  * limit was never what was binding.
+ *
+ * Widened to forty-five in 2.11.0, for a camera whose keyframes turned out
+ * to be tens of seconds apart rather than four: twenty seconds back held a
+ * single frame. Reaching further is safe by the design above — every
+ * candidate is put to the detector, and a frame of the empty drive from
+ * forty seconds ago is discarded for having nobody in it, not believed.
  */
-export const SEARCH_BEFORE_MS = 20_000;
+export const SEARCH_BEFORE_MS = 45_000;
 export const SEARCH_AFTER_MS = 6_000;
 
 /** How far either side of a moment to look. */

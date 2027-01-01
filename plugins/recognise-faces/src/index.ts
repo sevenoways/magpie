@@ -244,7 +244,23 @@ const DEFAULT_LOCATE_SCORE = 0.5;
  * always a ceiling, never a floor, and the reach underneath it was what
  * decided. Widening that reach is what made this number mean anything.
  */
-const LOCATE_FRAMES = 6;
+const LOCATE_FRAMES = 12;
+
+/**
+ * How many placements the face hunt may try.
+ *
+ * Three, because the gain falls away fast and each one costs a crop and a
+ * full recognition pass. The frames are ranked by how clearly a person is
+ * in them, so the third is already a frame the detector was lukewarm about.
+ */
+const LOCATE_TRIES = 3;
+
+/** One frame, and where in it somebody was found. */
+interface Placement {
+  box: BoundingBox;
+  frame: WarmFrame;
+  score: number;
+}
 /** Good enough to stop looking at further frames. */
 const LOCATE_ENOUGH = 0.7;
 
@@ -455,9 +471,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private async locate(
     event: FaceEvent,
     frames: readonly WarmFrame[],
-  ): Promise<{ box: BoundingBox; frame: WarmFrame; score: number } | undefined> {
+  ): Promise<Placement[]> {
     const host = this.host;
-    if (!host) return undefined;
+    if (!host) return [];
 
     const detectorId = this.settings.detectorId ?? DEFAULT_DETECTOR;
     const detector = host.getDevice<ObjectDetector>(detectorId);
@@ -468,7 +484,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // the face path has any use for.
     const label = event.label ?? 'person';
     const floor = this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE;
-    let best: { box: BoundingBox; frame: WarmFrame; score: number } | undefined;
+    const placed: Placement[] = [];
     let looked = 0;
 
     for (const frame of frames) {
@@ -485,16 +501,24 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       });
 
       const found = bestFor(results, label, floor);
-      if (found && (!best || found.score > best.score)) {
-        best = {
+      if (found) {
+        placed.push({
           box: unletterbox(found.box, size.width, size.height),
           frame,
           score: found.score,
-        };
+        });
       }
-      // No point paying for more frames once one is clearly right.
-      if (best && best.score >= LOCATE_ENOUGH) break;
+      // No point paying for more frames once enough are clearly right.
+      //
+      // Enough rather than one: until 2.11.0 this stopped at the first
+      // confident frame, which made the alternatives the face hunt now
+      // wants impossible to have. The cost is bounded the same way — a
+      // clear person still stops the loop, just a couple of frames later.
+      if (placed.filter((p) => p.score >= LOCATE_ENOUGH).length >= LOCATE_TRIES) break;
     }
+
+    placed.sort((a, b) => b.score - a.score);
+    const best = placed[0];
 
     if (!best) {
       // Worth saying: this is the difference between "nobody walked past"
@@ -504,15 +528,16 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         `looked at ${looked} held frame(s) for ${event.cameraId} ` +
           `${spanOf(frames, event.startedAt)} and found no ${label} above ${floor}`,
       );
-      return undefined;
+      return [];
     }
 
     const gap = Math.round((best.frame.at - event.startedAt) / 100) / 10;
     host.log.info(
       `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%, ` +
-        `on the frame ${gap >= 0 ? '+' : ''}${gap}s from the event (of ${looked} looked at)`,
+        `on the frame ${gap >= 0 ? '+' : ''}${gap}s from the event ` +
+        `(of ${looked} looked at, ${placed.length} with somebody in)`,
     );
-    return best;
+    return placed.slice(0, LOCATE_TRIES);
   }
 
   private async examineLive(event: FaceEvent): Promise<void> {
@@ -553,15 +578,19 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     // search than the sub stream, and it costs one run of the model per
     // event rather than five a second for ever.
     let box = event.box;
+    // Every frame the person was placed in, best first, for the face hunt to
+    // work down. Empty when the event carried its own box.
+    let placements: Placement[] = [];
     if (!box) {
       const candidates =
         this.warm?.nearestMany(event.cameraId, event.startedAt, LOCATE_FRAMES) ?? [];
-      const found = await this.locate(event, candidates).catch((err: Error) => {
+      placements = await this.locate(event, candidates).catch((err: Error) => {
         this.host?.log.debug(
           `could not place the ${event.label ?? 'person'} on ${event.cameraId}: ${err.message}`,
         );
-        return undefined;
+        return [];
       });
+      const found = placements[0];
       if (found) {
         box = found.box;
         // Crop from the frame the person was actually found in, not from
@@ -604,6 +633,49 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return;
     }
 
+    // Every placement, best first, until one yields a face.
+    //
+    // A walk past the drive gives several keyframes. The person detector
+    // scores them by how clearly somebody is there, which is not the same
+    // question as whether their face is visible: the clearest person is
+    // often mid-stride, looking away. Before 2.11.0 Magpie cropped the
+    // highest-scoring frame, found no face, and stopped — with two perfectly
+    // good frames of the same person still in hand.
+    //
+    // Stops at the first frame that yields a face, so the common case still
+    // costs one crop and one pass.
+    const tries = placements.length
+      ? placements
+      : [{ box, frame: warm, score: 0 }];
+    for (let i = 0; i < tries.length; i += 1) {
+      const attempt = tries[i]!;
+      if (await this.attemptFace(event, attempt.box, attempt.frame, stream, ffmpegPath)) return;
+      if (i + 1 < tries.length) {
+        this.host.log.debug(
+          `no face on that frame for ${event.id}; trying the next of ${tries.length} placement(s)`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Crop one placement's head and ask who it is.
+   *
+   * Split out of {@link examineLive} in 2.11.0 so it can be called more than
+   * once. Returns whether a face was found and handled, which is the whole
+   * point: the frame with the clearest *person* is not the frame with the
+   * clearest *face*, and until now Magpie committed to the first and never
+   * looked at the second.
+   */
+  private async attemptFace(
+    event: FaceEvent,
+    box: BoundingBox,
+    warm: WarmFrame | undefined,
+    stream: StreamSpec,
+    ffmpegPath: string,
+  ): Promise<boolean> {
+    if (!this.host) return false;
+
     // Too far away to have a face, so do not invent one.
     if (box.width < MIN_PERSON_FRACTION) {
       this.host.log.debug(
@@ -611,7 +683,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
           `${(box.width * 100).toFixed(1)}% of the frame wide, under ` +
           `${MIN_PERSON_FRACTION * 100}%`,
       );
-      return;
+      return false;
     }
 
     // Somewhere worth looking, as the zones drawn on this camera define it.
@@ -624,7 +696,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       this.host.log.debug(
         `not looking for a face on ${event.id}: ${verdict.why ?? 'they are outside every zone'}`,
       );
-      return;
+      return false;
     }
 
     const head = headBox(box);
@@ -635,7 +707,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         image = await cropFromJpeg({ ffmpegPath, jpeg: warm.jpeg, box: head, width: CROP_WIDTH });
       } catch (err) {
         this.host.log.debug(`could not crop the held frame for ${event.id}: ${(err as Error).message}`);
-        return;
+        return false;
       }
       from = 'the camera';
 
@@ -662,7 +734,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       } catch (err) {
         // Redacted upstream, so this cannot publish the camera password.
         this.host.log.debug(`no live frame for ${event.id}: ${(err as Error).message}`);
-        return;
+        return false;
       }
       from = 'a fetched frame';
       if (this.settings.debugCrops) {
@@ -702,7 +774,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
         `person ${describeBox(box)}, head ${describeBox(head)}`,
     );
 
-    await this.consider(event, image, MIN_FACE_FRACTION, from);
+    return await this.consider(event, image, MIN_FACE_FRACTION, from);
   }
 
   /**
@@ -750,8 +822,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     image: RgbImage,
     minFaceFraction = 0,
     source = 'image',
-  ): Promise<void> {
-    if (!this.recogniser?.ready || !this.ort || !this.host) return;
+  ): Promise<boolean> {
+    if (!this.recogniser?.ready || !this.ort || !this.host) return false;
 
     // Before the detector runs, so a picture is kept even if recognition
     // throws — which is exactly the case you would most want to look at.
@@ -765,7 +837,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       light = pass.light;
     } catch (err) {
       this.host.log.debug(`face recognition failed on ${event.id}: ${(err as Error).message}`);
-      return;
+      return false;
     }
 
     // Every attempt says what it looked at and what it got.
@@ -814,7 +886,10 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       faces = kept;
     }
 
-    if (!faces.length) return;
+    // False, so the caller can try the next frame it has in hand. This is
+    // the signal the whole multi-frame hunt turns on: no face here is not
+    // the same as no face anywhere.
+    if (!faces.length) return false;
 
     const threshold = this.settings.threshold ?? DEFAULT_THRESHOLD;
     for (const face of faces) {
@@ -862,6 +937,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       });
       await this.remember(event, face.embedding, image, face);
     }
+
+    return true;
   }
 
   /** Keep an unrecognised face so it can be named later. */
