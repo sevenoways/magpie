@@ -9,38 +9,7 @@ at the time.
 
 ## 2.13.0
 
-### Fixed
-
-- People who are not close to the camera are found at last. The detector was
-  handed the whole frame letterboxed into a 640x640 square, so a 5120x1920
-  panorama was scaled by **one eighth** and most of the square was spent on
-  grey padding. Somebody filling 300 pixels of the real frame arrived at the
-  model 37 pixels tall, and YOLO is unreliable below about forty and blind
-  below thirty.
-
-  That is not a subtle loss. On 1 January three separate walks across the
-  backyard were each reported by the camera, searched across six good
-  frames, and each produced `found no person above 0.5` — not because the
-  frames were wrong, but because the person in them had been scaled away.
-  The one walk that *was* found that day was somebody standing at the very
-  bottom of the frame, close enough to survive it.
-
-  Wide frames are now cut into overlapping square slices and the detector
-  runs on each. A square slice of a 1920-tall frame scales by a third rather
-  than an eighth, so that 37-pixel person arrives about 100 pixels tall.
-  Slices overlap so that somebody standing on a seam is whole in at least
-  one of them, and the best sighting wins.
-
-  Frames that are already near square are left alone, so nothing changes for
-  a camera that never had this problem. Widescreen frames are sliced in two:
-  past the threshold on purpose, because missing somebody is a worse outcome
-  than one more detector run.
-
-### Changed
-
-- The placement log says how many slices each frame was cut into. Frame
-  scarcity and frame resolution produce the same symptom and the line could
-  not tell them apart.
+- Slice wide frames so distant people survive the detector
 
 ## 2.12.0
 
