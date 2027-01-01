@@ -35,6 +35,8 @@ import {
   unTile,
 } from './locate.js';
 import { WarmFrames, type WarmFrame } from './warm.js';
+import { PlateReader } from './plateReader.js';
+import { betterReading, type PlateReading } from './plates.js';
 import { zoneVerdict } from './zones.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
@@ -118,6 +120,17 @@ interface FaceSettings {
    * fallback, late frames and all.
    */
   warmFrames?: boolean;
+  /**
+   * Read licence plates off vehicles as well as faces off people.
+   *
+   * Off by default: it loads two more models and runs them on every vehicle
+   * the camera reports, which on a road-facing camera is a great many.
+   */
+  readPlates?: boolean;
+  /** Lowest detector score to treat as a plate. */
+  plateMinScore?: number;
+  /** Lowest character confidence to report a reading at all. */
+  plateMinConfidence?: number;
 }
 
 interface UnknownFace {
@@ -314,6 +327,9 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   private unsubscribe: Array<() => void> = [];
   /** Held-open readers keeping a recent frame per camera. */
   private warm?: WarmFrames;
+  private plates?: PlateReader;
+  /** The best reading of each event so far, so a second look can improve it. */
+  private readings = new Map<string, PlateReading>();
   /** Person events whose footage has not been written yet. */
 
   async onLoad(host: PluginHost): Promise<void> {
@@ -360,6 +376,28 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return;
     }
 
+    // Plates, if asked for. Loaded after faces and allowed to fail on its
+    // own: a missing plate model should cost plate reading and nothing else,
+    // where returning here would take face recognition down with it.
+    if (this.settings.readPlates) {
+      const plates = new PlateReader({
+        modelsDir,
+        ffmpegPath: host.config.ffmpegPath,
+        minScore: this.settings.plateMinScore,
+      });
+      try {
+        await plates.load(this.ort);
+        this.plates = plates;
+        host.log.info('plate reading ready: vehicles will have their plates read');
+      } catch (err) {
+        host.log.error(
+          `plate models could not be loaded (${(err as Error).message}). ` +
+            'Run "npm run model:fetch -- --plate-detector" and "--plate-ocr". ' +
+            'Face recognition is unaffected.',
+        );
+      }
+    }
+
     host.log.info(
       `face recognition ready: ${this.store.people.length} person(s) known, ` +
         `${this.store.unknown.length} face(s) waiting to be named`,
@@ -367,8 +405,12 @@ class FaceRecognitionPlugin implements MagpiePlugin {
 
     // Snapshots, not frames: one look per event is enough to learn who it was.
     this.unsubscribe.push(
+      host.on('event.end', ({ id }) => this.readings.delete(id)),
+    );
+    this.unsubscribe.push(
       host.on('event.new', (event) => {
-        if (event.label !== 'person') return;
+        const vehicle = event.label === 'car' || event.label === 'vehicle';
+        if (event.label !== 'person' && !(vehicle && this.plates)) return;
         // The camera has the frame we actually need, right now, at the
         // resolution it records in. Ask it first and ask it immediately:
         // every second that passes is a second the person keeps walking.
@@ -676,7 +718,13 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       : [{ box, frame: warm, score: 0 }];
     for (let i = 0; i < tries.length; i += 1) {
       const attempt = tries[i]!;
-      if (await this.attemptFace(event, attempt.box, attempt.frame, stream, ffmpegPath)) return;
+      const got =
+        event.label === 'person'
+          ? await this.attemptFace(event, attempt.box, attempt.frame, stream, ffmpegPath)
+          : attempt.frame
+            ? await this.attemptPlate(event, attempt.box, attempt.frame)
+            : false;
+      if (got) return;
       if (i + 1 < tries.length) {
         this.host.log.debug(
           `no face on that frame for ${event.id}; trying the next of ${tries.length} placement(s)`,
@@ -694,6 +742,67 @@ class FaceRecognitionPlugin implements MagpiePlugin {
    * clearest *face*, and until now Magpie committed to the first and never
    * looked at the second.
    */
+  /**
+   * Read the plate on a vehicle that has just been placed in a frame.
+   *
+   * Mirrors attemptFace, and returns true when it got something worth
+   * keeping, so the caller stops working down its placements. A vehicle
+   * often appears in several held keyframes and the plate is legible in
+   * only some of them — the clearest view of a car is not the same question
+   * as the clearest view of its plate.
+   */
+  private async attemptPlate(
+    event: FaceEvent,
+    box: BoundingBox,
+    frame: WarmFrame,
+  ): Promise<boolean> {
+    const host = this.host;
+    if (!host || !this.plates?.ready || !this.ort) return false;
+
+    const size = jpegSize(frame.jpeg);
+    if (!size) return false;
+
+    let reading;
+    try {
+      reading = await this.plates.read(frame.jpeg, size, box, this.ort);
+    } catch (err) {
+      host.log.debug(`plate pass failed on ${event.id}: ${(err as Error).message}`);
+      return false;
+    }
+    if (!reading) {
+      host.log.debug(`no plate found on ${event.id}`);
+      return false;
+    }
+
+    const floor = this.settings.plateMinConfidence ?? 0.4;
+    const held = this.readings.get(event.id);
+    if (!betterReading(reading, held)) return false;
+    this.readings.set(event.id, reading);
+
+    host.log.info(
+      `plate on ${event.cameraId}: ${reading.text} ` +
+        `(${Math.round(reading.confidence * 100)}% on its weakest character, ` +
+        `plate found at ${Math.round(reading.found * 100)}%)`,
+    );
+
+    if (reading.confidence < floor) {
+      // Kept but not announced. A reading Magpie does not believe is still
+      // worth having in the log when somebody asks what came up the drive,
+      // and is not worth putting on a notification as though it were a fact.
+      host.log.debug(`not announcing ${reading.text}: below the ${floor} confidence floor`);
+      return false;
+    }
+
+    host.emit('plate.read', {
+      cameraId: event.cameraId,
+      eventId: event.id,
+      text: reading.text,
+      confidence: reading.confidence,
+      at: frame.at,
+    });
+    return true;
+  }
+
   private async attemptFace(
     event: FaceEvent,
     box: BoundingBox,

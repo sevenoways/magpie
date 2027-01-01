@@ -19,16 +19,23 @@ interface OrtTensor {
   data: Float32Array;
   dims: number[];
 }
-interface OrtSession {
+export interface OrtSession {
   inputNames: string[];
   outputNames: string[];
   run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>>;
 }
-interface OrtModule {
+/**
+ * The bit of onnxruntime Magpie uses.
+ *
+ * Exported and shared rather than redeclared per model: two structurally
+ * similar local copies are not the same type to TypeScript, so passing one
+ * module to both readers stops compiling the moment they drift.
+ */
+export interface OrtModule {
   InferenceSession: {
     create(path: string, options?: Record<string, unknown>): Promise<OrtSession>;
   };
-  Tensor: new (type: string, data: Float32Array, dims: number[]) => OrtTensor;
+  Tensor: new (type: string, data: Float32Array | Uint8Array, dims: number[]) => OrtTensor;
   env: { logLevel?: string };
 }
 

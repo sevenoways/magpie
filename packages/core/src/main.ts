@@ -79,6 +79,24 @@ async function main(): Promise<void> {
     config.plugins['recognise-faces'] = existing;
   }
 
+  // Plate reading, a switch for the same reason as the one above: it loads
+  // two more models and runs them on every vehicle, so it is a decision worth
+  // putting where someone would look for it rather than in a file.
+  const plates = process.env.MAGPIE_PLATE_READING;
+  if (plates === 'true' || plates === 'false') {
+    const existing = { ...((config.plugins['recognise-faces'] ?? {}) as Record<string, unknown>) };
+    // Set both ways, unlike `enabled` above: readPlates is the plugin's own
+    // setting rather than the loader's, so false here means "loaded, not
+    // reading plates" and costs no routes. It also has to be able to
+    // overrule a readPlates left true in config.yaml, which is the mistake
+    // 3.0.0 made with recording and 3.0.1 had to undo.
+    existing.readPlates = plates === 'true';
+    config.plugins['recognise-faces'] = existing;
+    if (plates === 'true') {
+      logger.info('plate reading is on: vehicles will have their plates read');
+    }
+  }
+
   // How many unnamed faces to keep, for the same reason as the switch above:
   // it is worth changing before scanning stored footage, and nobody is going
   // to reach config.yaml to do it.

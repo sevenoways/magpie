@@ -93,10 +93,22 @@ export interface CameraRenamedEvent {
   name: string;
 }
 
+export interface PlateReadEvent {
+  cameraId: string;
+  eventId: string;
+  /** The characters, uppercased, with punctuation removed. */
+  text: string;
+  /** The least confident character in it, 0..1. */
+  confidence: number;
+  at: number;
+}
+
 export interface MagpieEvents {
   'camera.state': CameraStateEvent;
   /** A camera's display name changed. The id never does. */
   'camera.renamed': CameraRenamedEvent;
+  /** A licence plate was read off a vehicle. */
+  'plate.read': PlateReadEvent;
   'camera.motion': MotionEvent;
   'detection.raw': { cameraId: string; results: ObjectDetectionResult[]; at: number };
   'event.new': DetectionEvent;

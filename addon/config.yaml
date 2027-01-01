@@ -71,6 +71,7 @@ options:
   # person rather than that a person builds a list including visitors and
   # passers-by who never agreed to be in it.
   face_recognition: false
+  plate_reading: false
   # Recording, off by default. Magpie was built to sit on top of an NVR that
   # already records, and 2.0 removed recording because a second copy of the
   # footage filled a 500 GB share in under a week and then broke everything
@@ -144,6 +145,7 @@ schema:
   log_level: list(debug|info|warn|error)
   retain_event_days: int(1,3650)
   face_recognition: bool
+  plate_reading: bool
   max_unknown: int(1,2000)
   face_min_score: float(0.1,0.99)
   warm_frames: bool

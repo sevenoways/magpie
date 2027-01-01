@@ -61,6 +61,30 @@ const KNOWN = {
     licence: 'Apache-2.0 (OpenCV Zoo)',
     note: 'Turns a 112x112 face into 128 numbers. Two faces are the same person when those numbers point the same way.',
   },
+  // Licence plates need two models as well, on the same split as faces: one
+  // to find the plate, one to read it. Both MIT, both small, both CPU.
+  //
+  // The detector is run on the vehicle's box rather than the whole frame.
+  // A plate is about 100 pixels wide in a 5120-wide panorama, and letterboxing
+  // that whole frame into 512x512 leaves the plate eight pixels across — the
+  // same arithmetic that made the person detector miss anybody not close, and
+  // the same answer: look at a smaller piece of the picture.
+  'plate-detector': {
+    file: 'plate_detection_yolov9t.onnx',
+    url: 'https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-512-license-plates-end2end.onnx',
+    sha256: '746fdd358ec110418775d7c9d8d07910d48b1a21471f92bf4421f6510d6daade',
+    bytes: 7_799_480,
+    licence: 'MIT (ankandrew/open-image-models)',
+    note: 'Finds plates. 512x512 NCHW float, NMS baked in, output [N,7] as [_, x0, y0, x1, y1, class, score].',
+  },
+  'plate-ocr': {
+    file: 'plate_ocr_european.onnx',
+    url: 'https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/european_mobile_vit_v2_ocr.onnx',
+    sha256: '5f388f57ddec318d38d17e420d292f5a049595bec93f111838903f6617f6943f',
+    bytes: 4_985_005,
+    licence: 'MIT (ankandrew/cnn-ocr-lp, weights for ankandrew/fast-plate-ocr)',
+    note: 'Reads a plate. 140x70 greyscale uint8 NHWC — the scaling is inside the model — and returns 9 slots of 37 characters.',
+  },
 };
 
 const HELP = `

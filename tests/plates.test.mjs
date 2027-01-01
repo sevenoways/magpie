@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  PLATE_ALPHABET,
+  PLATE_SLOTS,
+  bestPlateBox,
+  betterReading,
+  decodePlate,
+  plausiblePlate,
+  tidyPlate,
+} from '../plugins/recognise-faces/dist/plates.js';
+
+/** Build the model's output for a plate, so the decoder can be tested
+ *  without the model. `confidences` gives the winning score per character. */
+function scoresFor(text, confidences = []) {
+  const width = PLATE_ALPHABET.length;
+  const out = new Float32Array(PLATE_SLOTS * width);
+  for (let slot = 0; slot < PLATE_SLOTS; slot += 1) {
+    const ch = slot < text.length ? text[slot] : '_';
+    const index = PLATE_ALPHABET.indexOf(ch);
+    const win = confidences[slot] ?? 0.99;
+    out[slot * width + index] = win;
+    // Spread the rest so each slot sums to one, as a softmax would.
+    const others = (1 - win) / (width - 1);
+    for (let i = 0; i < width; i += 1) if (i !== index) out[slot * width + i] = others;
+  }
+  return out;
+}
+
+test('a plate is read off the nine slots', () => {
+  const { text } = decodePlate(scoresFor('12D12345'));
+  assert.equal(text, '12D12345');
+});
+
+test('padding is not part of the plate', () => {
+  // Short plates fill the remaining slots with the pad character, which is
+  // in the alphabet and would otherwise be read as a letter.
+  const { text } = decodePlate(scoresFor('D1234'));
+  assert.equal(text, 'D1234');
+  assert.equal(text.includes('_'), false);
+});
+
+test('confidence is the worst character, not the average', () => {
+  // One misread digit is a different vehicle. An average hides that behind
+  // the eight characters the model was sure about.
+  const { confidence, perCharacter } = decodePlate(scoresFor('12D12345', [0.99, 0.99, 0.31]));
+  assert.ok(Math.abs(confidence - 0.31) < 0.02, `worst character won, got ${confidence}`);
+  assert.equal(perCharacter.length, 8);
+});
+
+test('a full nine-character plate is not truncated', () => {
+  // Irish plates run to 251-KE-12345 and beyond. Nine is all the model has,
+  // so nine had better work.
+  const { text } = decodePlate(scoresFor('251KE1234'));
+  assert.equal(text.length, 9);
+});
+
+test('the best box is picked by score, from the right column', () => {
+  // [_, x0, y0, x1, y1, class, score]. The class is column five and the
+  // score column six, the reverse of most YOLO exports — read off the
+  // model's own post-processing, not assumed. Reading these the wrong way
+  // round picks boxes by class id and reports a class id as a confidence.
+  const rows = new Float32Array([
+    0, 10, 10, 50, 30, 0, 0.42,
+    0, 80, 20, 140, 45, 0, 0.91,
+  ]);
+  const best = bestPlateBox(rows, 2, 0.5);
+  // Compared with a tolerance because the model's output is float32, which
+  // cannot hold 0.91 exactly and reports 0.9100000262.
+  assert.ok(Math.abs(best.score - 0.91) < 1e-6, `got ${best.score}`);
+  assert.equal(best.x0, 80);
+  assert.equal(best.x1, 140);
+});
+
+test('nothing above the threshold is nothing, not the least bad thing', () => {
+  const rows = new Float32Array([0, 10, 10, 50, 30, 0, 0.12]);
+  assert.equal(bestPlateBox(rows, 1, 0.5), undefined);
+  assert.equal(bestPlateBox(new Float32Array(0), 0, 0.5), undefined);
+});
+
+test('tidying touches case and punctuation, never characters', () => {
+  assert.equal(tidyPlate('12-d-12345'), '12D12345');
+  assert.equal(tidyPlate(' 09 KY 1234 '), '09KY1234');
+  // An O is left an O. Correcting it to a zero because plates "usually"
+  // have a digit there is how a neighbour's car becomes yours.
+  assert.equal(tidyPlate('1O1D2'), '1O1D2');
+});
+
+test('a scrap of text off a van is not a plate', () => {
+  assert.equal(plausiblePlate('12D12345'), true);
+  // Too short: the model fills slots from wheel arches and road signs.
+  assert.equal(plausiblePlate('D12'), false);
+  // No digits at all is a word, not a registration, in every European format.
+  assert.equal(plausiblePlate('DELIVERY'), false);
+  assert.equal(plausiblePlate(''), false);
+});
+
+test('the longest confident reading wins, not the most confident', () => {
+  // A plate half out of frame reads as four certain characters, and four
+  // certain characters are wrong in a way that looks right.
+  const half = { text: '12D1', confidence: 0.99, perCharacter: [] };
+  const whole = { text: '12D12345', confidence: 0.72, perCharacter: [] };
+  assert.equal(betterReading(whole, half), true, 'longer beats more certain');
+  assert.equal(betterReading(half, whole), false);
+});
+
+test('the same plate read again only wins by being clearer', () => {
+  const dim = { text: '12D12345', confidence: 0.55, perCharacter: [] };
+  const clear = { text: '12D12345', confidence: 0.88, perCharacter: [] };
+  assert.equal(betterReading(clear, dim), true);
+  assert.equal(betterReading(dim, clear), false);
+});
+
+test('the first reading is always kept', () => {
+  assert.equal(betterReading({ text: '12D1', confidence: 0.4, perCharacter: [] }, undefined), true);
+});

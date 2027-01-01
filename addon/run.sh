@@ -76,6 +76,7 @@ export MAGPIE_LOG_LEVEL="${LOG_LEVEL}"
 export MAGPIE_DB_DIR=/data
 export MAGPIE_RETAIN_EVENT_DAYS="$(bashio::config 'retain_event_days')"
 export MAGPIE_FACE_RECOGNITION="$(bashio::config 'face_recognition')"
+export MAGPIE_PLATE_READING="$(bashio::config 'plate_reading')"
 export MAGPIE_MAX_UNKNOWN="$(bashio::config 'max_unknown')"
 export MAGPIE_FACE_MIN_SCORE="$(bashio::config 'face_min_score')"
 export MAGPIE_WARM_FRAMES="$(bashio::config 'warm_frames')"

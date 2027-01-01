@@ -4,6 +4,7 @@ import {
   type DeviceDescriptor,
   type FaceSighting,
   type Logger,
+  type PlateReadEvent,
   type PluginHost,
   type MagpiePlugin,
 } from '@magpie/sdk';
@@ -143,6 +144,7 @@ class MqttHaPlugin implements MagpiePlugin {
     host.on('event.update', (event) => this.onEvent(event, true));
     host.on('event.end', (event) => this.onEvent(event, false));
 
+    host.on('plate.read', (reading) => this.onPlate(reading));
     host.on('face.recognised', (sighting) => this.onFace(sighting));
     host.on('face.unknown', (sighting) => this.onFace(sighting));
 
@@ -298,6 +300,26 @@ class MqttHaPlugin implements MagpiePlugin {
         icon: 'mdi:account-eye',
       });
 
+      // Plates, on the same split and for the same reason: the sensor is the
+      // standing answer to "what was last on the drive", the event fires even
+      // when the same car comes back twice.
+      this.announce('sensor', nodeId, 'last_plate', {
+        ...common,
+        name: 'Last plate',
+        unique_id: `magpie_${nodeId}_last_plate`,
+        state_topic: `${this.prefix}/${device.id}/plate/last`,
+        json_attributes_topic: `${this.prefix}/${device.id}/plate/attributes`,
+        icon: 'mdi:car-search',
+      });
+
+      this.announce('event', nodeId, 'plate', {
+        ...common,
+        name: 'Plate',
+        unique_id: `magpie_${nodeId}_plate`,
+        state_topic: `${this.prefix}/${device.id}/plate/event`,
+        event_types: ['read'],
+      });
+
       this.announce('event', nodeId, 'face', {
         ...common,
         name: 'Face',
@@ -341,6 +363,38 @@ class MqttHaPlugin implements MagpiePlugin {
         this.publish(`${this.prefix}/${device.id}/${sanitise(label)}/occupancy`, 'OFF', true);
       }
     }
+  }
+
+  /** A plate on its way to Home Assistant.
+   *
+   *  The confidence travels with the text for the same reason it does with a
+   *  name: 12D12345 read at 41% and the same plate read at 94% are not the
+   *  same claim, and a notification that renders them identically invites the
+   *  reader to trust both equally. */
+  private onPlate(reading: PlateReadEvent): void {
+    const attributes = {
+      plate: reading.text,
+      confidence: Math.round(reading.confidence * 100),
+      camera: reading.cameraId,
+      event_id: reading.eventId,
+      at: new Date(reading.at).toISOString(),
+    };
+
+    // Retained: a standing answer to "what was last on the drive", which
+    // should still read correctly after Home Assistant restarts.
+    this.publish(`${this.prefix}/${reading.cameraId}/plate/last`, reading.text, true);
+    this.publish(
+      `${this.prefix}/${reading.cameraId}/plate/attributes`,
+      JSON.stringify(attributes),
+      true,
+    );
+    // Not retained: an event is a thing that happened, and replaying it on
+    // every reconnect would fire every automation listening for a car.
+    this.publish(
+      `${this.prefix}/${reading.cameraId}/plate/event`,
+      JSON.stringify({ event_type: 'read', ...attributes }),
+      false,
+    );
   }
 
   /** A face, named or not, on its way to Home Assistant.

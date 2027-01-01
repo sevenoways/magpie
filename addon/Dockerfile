@@ -68,6 +68,12 @@ RUN node scripts/fetch-model.mjs --yolov8n
 RUN node scripts/fetch-model.mjs --yunet \
   && node scripts/fetch-model.mjs --sface
 
+# The plate models, on the same reasoning: about 13 MB, unused unless plate
+# reading is switched on, and baking them in means turning it on is a setting
+# rather than a download on a box that may have no network by design.
+RUN node scripts/fetch-model.mjs --plate-detector \
+  && node scripts/fetch-model.mjs --plate-ocr
+
 # ---------------------------------------------------------------------------
 # Target: runtime dependencies only, because these carry native binaries.
 # Emulated, but it is download and unpack rather than compilation.

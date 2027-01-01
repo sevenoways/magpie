@@ -7,6 +7,42 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.2.0
+
+### Added
+
+- **Licence plate reading.** When the camera reports a vehicle, Magpie finds
+  the plate and reads it. "A car arrived" becomes "12D12345 arrived", as a
+  `Last plate` sensor and a `Plate` event in Home Assistant, each carrying the
+  text, the confidence and which camera saw it.
+
+  Off by default, because it loads two more models and runs them on every
+  vehicle, which on a road-facing camera is a great many. Turn on
+  **Plate reading** in the add-on configuration.
+
+  Two models, both MIT, both pinned by checksum like the rest: a YOLOv9-tiny
+  plate detector and a MobileViT OCR trained on European plates. They add
+  about 13 MB to the image and sit unused while the switch is off.
+
+  The plate is looked for inside the vehicle's box rather than in the whole
+  frame, and that is not an optimisation. A plate is about a hundred pixels
+  wide in a 5120-wide panorama; letterboxing that frame into the detector's
+  512 square leaves the plate eight pixels across. Measured on a test plate,
+  the detector scored 0.86 on a close crop and 0.17 on the same plate shrunk
+  into a wide frame — the same arithmetic that made the person detector miss
+  anybody not close, and the same answer.
+
+  The confidence reported is the *weakest* character, not the average. One
+  misread digit is a different vehicle, and an average hides that behind the
+  eight characters the model was sure about. Readings below 40% are logged
+  but not announced, and no character is ever "corrected" to fit a plate
+  format: turning an O into a 0 because plates usually have a digit there is
+  how a neighbour's car becomes yours.
+
+  Nine characters is all the model has. That covers the common Irish forms
+  (12-D-12345, 251-D-1234), but a long one such as 251-KE-123456 will come
+  back short.
+
 ## 3.1.0
 
 - Let a camera be called what it is
