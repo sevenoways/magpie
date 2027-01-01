@@ -1071,3 +1071,39 @@ test('the log line says which kind of night-time failure it was', () => {
   assert.doesNotMatch(describeLight(shadow, true), /burnt out/);
   assert.match(describeLight(shadow, true), /stretched/);
 });
+
+// ---------- zones decide vehicles too, from 3.7.0 ----------
+
+test('a car in the drive is worth reading', () => {
+  const verdict = zoneVerdict(inDrive, [drive], 'car');
+  assert.equal(verdict.allowed, true);
+  assert.equal(verdict.zone, 'drive');
+});
+
+test('a car parked across the green is not read', () => {
+  // Three car events on 1 January fired with nothing in the drive, and
+  // each one cost two model runs per frame to conclude nothing.
+  const verdict = zoneVerdict(onRoad, [drive], 'car');
+  assert.equal(verdict.allowed, false);
+  assert.match(verdict.why, /outside drive/);
+});
+
+test('the verdict on a car does not call it "they"', () => {
+  // The log is the only place most of this is ever seen, and "they are
+  // outside drive" about a Skoda reads like a different bug.
+  const verdict = zoneVerdict(onRoad, [drive], 'car');
+  assert.match(verdict.why, /^the car is outside/);
+  assert.match(zoneVerdict(onRoad, [drive], 'person').why, /^they are outside/);
+});
+
+test('a camera with no zones still reads every plate', () => {
+  // The same silent failure as for faces: drawing no polygon must not be
+  // the thing that switches plate reading off.
+  assert.equal(zoneVerdict(onRoad, undefined, 'car').allowed, true);
+  assert.equal(zoneVerdict(onRoad, [], 'car').allowed, true);
+});
+
+test('a zone that is only about people does not mute cars', () => {
+  const peopleOnly = { ...drive, name: 'doorstep', labels: ['person'] };
+  assert.equal(zoneVerdict(onRoad, [peopleOnly], 'car').allowed, true);
+});

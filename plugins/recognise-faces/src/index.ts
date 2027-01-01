@@ -802,6 +802,28 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const host = this.host;
     if (!host || !this.plates?.ready || !this.ort) return false;
 
+    // Somewhere worth reading a plate, as the zones drawn on this camera
+    // define it. Faces have consulted the zones since 2.12.0; plates never
+    // did, so every vehicle anywhere in a 180-degree view got two model
+    // runs. On 1 January three car events fired with nothing in the drive
+    // at all — a change in the light re-triggering the camera's AI on cars
+    // parked across the green — and each one was read three times over,
+    // returning "16D21", "18B115" and "G8DJ1" at 7 to 12%. A vehicle whose
+    // plate is not facing the camera still has something plate-shaped on
+    // it, and the detector is happy to score a badge at 70%.
+    //
+    // Checked before the crop rather than after, because the whole value
+    // of the polygon is that it answers the question without loading a
+    // model. A camera with no zones, or none that mention vehicles, is
+    // unaffected: zoneVerdict allows everything in that case.
+    const verdict = zoneVerdict(box, this.cameraZones(event.cameraId), event.label ?? 'car');
+    if (!verdict.allowed) {
+      host.log.debug(
+        `not reading a plate on ${event.id}: ${verdict.why ?? 'it is outside every zone'}`,
+      );
+      return false;
+    }
+
     const size = jpegSize(frame.jpeg);
     if (!size) return false;
 

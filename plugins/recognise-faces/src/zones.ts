@@ -46,6 +46,11 @@ export function zoneVerdict(
   const relevant = zones.filter((zone) => !zone.labels?.length || zone.labels.includes(label));
   if (!relevant.length) return { allowed: true };
 
+  // Said about a car as well as a person since 3.7.0, so the wording has
+  // to survive both: "they are outside driveway" about a Skoda reads like
+  // a bug in the log.
+  const subject = label === 'person' ? 'they are' : `the ${label} is`;
+
   for (const zone of relevant) {
     if (!boxInZone(box, zone.polygon)) continue;
     // minArea is the zone's own guard against distant noise, and the whole
@@ -55,7 +60,7 @@ export function zoneVerdict(
         allowed: false,
         zone: zone.name,
         why:
-          `they are in ${zone.name} but cover ` +
+          `${subject} in ${zone.name} but covers ` +
           `${(boxArea(box) * 100).toFixed(1)}% of the frame, under its ` +
           `${(zone.minArea * 100).toFixed(1)}%`,
       };
@@ -65,6 +70,6 @@ export function zoneVerdict(
 
   return {
     allowed: false,
-    why: `they are outside ${relevant.map((zone) => zone.name).join(', ')}`,
+    why: `${subject} outside ${relevant.map((zone) => zone.name).join(', ')}`,
   };
 }

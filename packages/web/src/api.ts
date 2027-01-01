@@ -258,7 +258,7 @@ export const api = {
     cameraId: string,
     zones: Zone[],
     renames: { from: string; to: string }[] = [],
-  ): Promise<{ renamedEvents: number }> => {
+  ): Promise<{ renamedEvents: number; shadowed: boolean }> => {
     const response = await fetch(apiUrl(`/api/cameras/${cameraId}/zones`), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -268,8 +268,15 @@ export const api = {
       const detail = await response.text().catch(() => '');
       throw new Error(`could not save zones: ${response.status} ${detail}`);
     }
-    const data = (await response.json().catch(() => ({}))) as { renamedEvents?: number };
-    return { renamedEvents: data.renamedEvents ?? 0 };
+    const data = (await response.json().catch(() => ({}))) as {
+      renamedEvents?: number;
+      shadowed?: boolean;
+    };
+    // shadowed means config.local.yaml also sets zones for this camera and
+    // will win at the next restart. The server has always said so and the
+    // dashboard has always dropped it, which makes for a save that reports
+    // success and then quietly undoes itself hours later.
+    return { renamedEvents: data.renamedEvents ?? 0, shadowed: data.shadowed === true };
   },
   /** Rename a camera. Only the label: the id stays, because it is the
    *  snapshot folder, the MQTT topic and the key on every stored event. */

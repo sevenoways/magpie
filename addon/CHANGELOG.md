@@ -7,6 +7,45 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.7.0
+
+### Changed
+
+- **Plate reading consults the zones.** Faces have done so since 2.12.0;
+  plates never did, so every vehicle anywhere in a 180-degree view got two
+  model runs per frame. On 1 January three car events fired with nothing in
+  the drive at all — a change in the light re-triggering the camera's AI on
+  cars parked across the green — and each was read three times over,
+  returning `16D21`, `18B115` and `G8DJ1` at 7 to 12% confidence. All three
+  were correctly suppressed, but only after the work had been done.
+
+  The check runs before the crop, because the value of a polygon is that it
+  answers the question without loading a model. A camera with no zones, or
+  none that mention vehicles, is unaffected.
+
+- **A zone can now say what it applies to**, from the Zones tab: people and
+  vehicles, people only, or vehicles only. The mechanism already existed —
+  `zoneVerdict` has always ignored a zone that does not mention the label it
+  is asked about — but nothing could set it outside a hand-edited
+  `config.yaml`.
+
+  This is the part that makes the change above do anything. A full-width
+  band drawn to catch people at the front of the house also tells Magpie
+  that a neighbour's parked car is somewhere worth reading. Set such a zone
+  to **People only** and vehicles will be judged by the drive polygon alone.
+
+### Fixed
+
+- The Zones tab now tells you when `config.local.yaml` also sets zones for
+  that camera and will overwrite what you just saved at the next restart.
+  The server has reported this since zones were saveable; the dashboard
+  dropped it on the floor, so the save said "Saved" and then quietly undid
+  itself hours later.
+
+- A zone verdict about a vehicle no longer calls it "they". The log is the
+  only place most of this is ever read, and "they are outside driveway"
+  about a parked Skoda reads like a different bug entirely.
+
 ## 3.6.0
 
 - Make a plate prove itself before Magpie says it

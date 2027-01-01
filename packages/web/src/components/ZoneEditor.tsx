@@ -5,6 +5,25 @@ interface Props {
   cameras: CameraSummary[];
 }
 
+/**
+ * Which labels a zone speaks for, as one of three choices.
+ *
+ * zoneVerdict treats a zone with no labels as speaking for everything, and
+ * ignores a zone that does not mention the label it is asked about. That is
+ * the whole mechanism, and until now there was no way to set it from here:
+ * a full-width "Outside my Home" band drawn for people also decided where
+ * vehicles were worth reading, which is how a neighbour's parked car came
+ * to be run through the plate reader three times.
+ */
+function appliesTo(labels: string[] | undefined): 'all' | 'person' | 'car' {
+  if (!labels?.length) return 'all';
+  const person = labels.includes('person');
+  const car = labels.includes('car');
+  if (person && !car) return 'person';
+  if (car && !person) return 'car';
+  return 'all';
+}
+
 /** Minimum points before a polygon can be closed. */
 const MIN_POINTS = 3;
 
@@ -97,15 +116,23 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
     setMessage(undefined);
     try {
       const moves = [...renames].map(([from, to]) => ({ from, to }));
-      const { renamedEvents } = await api.saveZones(cameraId, zones, moves);
+      const { renamedEvents, shadowed } = await api.saveZones(cameraId, zones, moves);
       setRenames(new Map());
       const renamed = moves.length
         ? `, renamed ${moves.length} zone${moves.length === 1 ? '' : 's'}` +
           ` across ${renamedEvents} past event${renamedEvents === 1 ? '' : 's'}`
         : '';
-      setMessage(
-        `Saved ${zones.length} zone${zones.length === 1 ? '' : 's'} to config.yaml${renamed}`,
-      );
+      if (shadowed) {
+        setError(
+          `Saved to config.yaml, but config.local.yaml also sets zones for this camera and ` +
+            `overrides them at the next restart. Remove the zones from the local file, or this ` +
+            `change will disappear.`,
+        );
+      } else {
+        setMessage(
+          `Saved ${zones.length} zone${zones.length === 1 ? '' : 's'} to config.yaml${renamed}`,
+        );
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -143,6 +170,22 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
       return next;
     });
     setZones((prev) => prev.map((z, i) => (i === index ? { ...z, name: wanted } : z)));
+  };
+
+  const applyAppliesTo = (index: number, value: string): void => {
+    setZones((prev) =>
+      prev.map((z, i) => {
+        if (i !== index) return z;
+        // Dropped rather than set to an empty list: "no opinion" is the
+        // absence of the field, and writing [] back would be a second way
+        // of saying the same thing for the next reader to wonder about.
+        if (value === 'all') {
+          const { labels: _everything, ...rest } = z;
+          return rest;
+        }
+        return { ...z, labels: [value] };
+      }),
+    );
     setRenaming(undefined);
     setError(undefined);
   };
@@ -333,24 +376,35 @@ export function ZoneEditor({ cameras }: Props): JSX.Element {
                       <span className="event-label">{zone.name}</span>
                       <span className="event-sub"> {zone.polygon.length} points</span>
                     </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setRenaming(index);
-                        setNameDraft(zone.name);
-                        setError(undefined);
-                      }}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setZones((prev) => prev.filter((_, i) => i !== index))}
-                    >
-                      Remove
-                    </button>
+                    <span className="row-actions">
+                      <select
+                        value={appliesTo(zone.labels)}
+                        aria-label={`What ${zone.name} applies to`}
+                        onChange={(e) => applyAppliesTo(index, e.target.value)}
+                      >
+                        <option value="all">People and vehicles</option>
+                        <option value="person">People only</option>
+                        <option value="car">Vehicles only</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setRenaming(index);
+                          setNameDraft(zone.name);
+                          setError(undefined);
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setZones((prev) => prev.filter((_, i) => i !== index))}
+                      >
+                        Remove
+                      </button>
+                    </span>
                   </>
                 )}
               </div>
