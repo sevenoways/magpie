@@ -49,6 +49,28 @@ export interface DetectionEvent {
   personName?: string;
   /** How close that match was, 0..1. */
   personScore?: number;
+  /** The plate read off a vehicle on this event, if one was. */
+  plateText?: string;
+  /** The weakest character in that reading, 0..1. */
+  plateScore?: number;
+  /** What the plate was called when this happened. */
+  plateName?: string;
+}
+
+export interface KnownPlate {
+  text: string;
+  name?: string;
+  count: number;
+  bestScore: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface PlatesResponse {
+  enabled: boolean;
+  ready: boolean;
+  max: number;
+  plates: KnownPlate[];
 }
 
 export interface FaceSighting {
@@ -248,6 +270,34 @@ export const api = {
     if (!response.ok) {
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       throw new Error(data.error ?? `could not rename camera: ${response.status}`);
+    }
+  },
+  plates: async (): Promise<PlatesResponse> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/plates'));
+    if (!response.ok) throw new Error(`could not load plates: ${response.status}`);
+    return (await response.json()) as PlatesResponse;
+  },
+  /** Name a plate, or clear its name by passing an empty string. */
+  namePlate: async (text: string, name: string): Promise<void> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/plates/name'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, name }),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not name plate: ${response.status}`);
+    }
+  },
+  forgetPlate: async (text: string): Promise<void> => {
+    const response = await fetch(apiUrl('/api/plugins/recognise-faces/plates/forget'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `could not forget plate: ${response.status}`);
     }
   },
   /** Ask one address what cameras it has. The reply carries no password,

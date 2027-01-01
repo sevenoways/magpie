@@ -9,6 +9,12 @@ export interface StoredEvent extends DetectionEvent {
   personName?: string;
   /** How close that match was, 0..1. */
   personScore?: number;
+  /** The plate read off a vehicle on this event, if one was. */
+  plateText?: string;
+  /** The weakest character in that reading, 0..1. */
+  plateScore?: number;
+  /** What the plate is called, where it has been named. */
+  plateName?: string;
 }
 
 export interface EventQuery {
@@ -34,6 +40,9 @@ interface EventRow {
   snapshot_path: string | null;
   person_name: string | null;
   person_score: number | null;
+  plate_text: string | null;
+  plate_score: number | null;
+  plate_name: string | null;
 }
 
 /**
@@ -112,7 +121,10 @@ export class EventStore {
         box           TEXT,
         snapshot_path TEXT,
         person_name   TEXT,
-        person_score  REAL
+        person_score  REAL,
+        plate_text    TEXT,
+        plate_score   REAL,
+        plate_name    TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_events_started  ON events (started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_events_camera   ON events (camera_id, started_at DESC);
@@ -132,6 +144,14 @@ export class EventStore {
     const have = new Set(columns.map((c) => c.name));
     if (!have.has('person_name')) this.db.exec('ALTER TABLE events ADD COLUMN person_name TEXT');
     if (!have.has('person_score')) this.db.exec('ALTER TABLE events ADD COLUMN person_score REAL');
+    // The plate columns arrived in 3.3.0, for the same reason and by the
+    // same route. plate_name is stored rather than looked up at read time
+    // so that the events list still says what it said at the time: renaming
+    // a plate should not silently rewrite last month's history, and
+    // forgetting one should clear it explicitly, as renamePlate does.
+    if (!have.has('plate_text')) this.db.exec('ALTER TABLE events ADD COLUMN plate_text TEXT');
+    if (!have.has('plate_score')) this.db.exec('ALTER TABLE events ADD COLUMN plate_score REAL');
+    if (!have.has('plate_name')) this.db.exec('ALTER TABLE events ADD COLUMN plate_name TEXT');
   }
 
   /** Record who was recognised on an event.
@@ -145,6 +165,64 @@ export class EventStore {
     this.db
       .prepare('UPDATE events SET person_name = ?, person_score = ? WHERE id = ?')
       .run(name ?? null, score ?? null, id);
+  }
+
+  /** Record the plate read on an event.
+   *
+   *  Late for the same reason a face is: the plate pass runs after the
+   *  vehicle has been located. `name` is whatever the gallery called it at
+   *  the time, and may be undefined for a plate nobody has named. */
+  setPlate(id: string, text: string | undefined, score: number | undefined, name?: string): void {
+    this.db
+      .prepare('UPDATE events SET plate_text = ?, plate_score = ?, plate_name = ? WHERE id = ?')
+      .run(text ?? null, score ?? null, name ?? null, id);
+  }
+
+  /** Put a name on every event carrying this plate, and say how many.
+   *
+   *  Naming a plate is retrospective on purpose, unlike the stored-at-the-
+   *  time rule above: the whole point of naming 12D12345 is to learn that
+   *  every one of those arrivals was your own car. Passing undefined
+   *  withdraws the name, which is what forgetting a plate must do — an
+   *  events list that goes on calling it "Our car" is asserting something
+   *  the Plates tab no longer believes. */
+  renamePlate(text: string, name: string | undefined): number {
+    const result = this.db
+      .prepare('UPDATE events SET plate_name = ? WHERE plate_text = ?')
+      .run(name ?? null, text);
+    return Number(result.changes ?? 0);
+  }
+
+  /** Every plate seen, newest first, with how often and when.
+   *
+   *  The backing list for the Plates tab: you cannot name a plate you have
+   *  not seen, and the count is what tells you which are worth naming. A
+   *  plate read once at 41% is probably a misread of one read forty times. */
+  plateTally(limit = 200): {
+    text: string;
+    name?: string;
+    count: number;
+    bestScore: number;
+    lastSeen: number;
+    cameraId: string;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT plate_text AS text, MAX(plate_name) AS name, COUNT(*) AS count,
+                MAX(plate_score) AS bestScore, MAX(started_at) AS lastSeen,
+                MAX(camera_id) AS cameraId
+         FROM events WHERE plate_text IS NOT NULL
+         GROUP BY plate_text ORDER BY lastSeen DESC LIMIT ?`,
+      )
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      text: String(r.text),
+      name: r.name == null ? undefined : String(r.name),
+      count: Number(r.count),
+      bestScore: Number(r.bestScore ?? 0),
+      lastSeen: Number(r.lastSeen),
+      cameraId: String(r.cameraId),
+    }));
   }
 
   /** Take a name off every event that carries it, and say how many.
@@ -336,6 +414,9 @@ function rowToEvent(row: EventRow): StoredEvent {
     snapshotPath: row.snapshot_path ?? undefined,
     personName: row.person_name ?? undefined,
     personScore: row.person_score ?? undefined,
+    plateText: row.plate_text ?? undefined,
+    plateScore: row.plate_score ?? undefined,
+    plateName: row.plate_name ?? undefined,
   };
 }
 

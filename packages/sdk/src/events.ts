@@ -96,11 +96,20 @@ export interface CameraRenamedEvent {
 export interface PlateReadEvent {
   cameraId: string;
   eventId: string;
+  /** What this plate is called, where the gallery knows it. */
+  name?: string;
   /** The characters, uppercased, with punctuation removed. */
   text: string;
   /** The least confident character in it, 0..1. */
   confidence: number;
   at: number;
+}
+
+export interface PlateNamedEvent {
+  /** The characters, as stored. */
+  text: string;
+  /** What it is now called, or undefined where the name was withdrawn. */
+  name?: string;
 }
 
 export interface MagpieEvents {
@@ -109,6 +118,8 @@ export interface MagpieEvents {
   'camera.renamed': CameraRenamedEvent;
   /** A licence plate was read off a vehicle. */
   'plate.read': PlateReadEvent;
+  /** A plate was given a name, or had one taken away. */
+  'plate.named': PlateNamedEvent;
   'camera.motion': MotionEvent;
   'detection.raw': { cameraId: string; results: ObjectDetectionResult[]; at: number };
   'event.new': DetectionEvent;

@@ -144,6 +144,16 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                           : ` ${Math.round(event.personScore * 100)}%`}
                       </span>
                     )}
+                    {/* The plate, on the same reasoning as the name above:
+                        "Car 88%" says the camera worked, "Our car" says
+                        whether to look up. The characters show when nobody
+                        has named it, because that is the thing you would
+                        name. */}
+                    {event.plateText && (
+                      <span className="badge badge-plate">
+                        {event.plateName ?? event.plateText}
+                      </span>
+                    )}
                   </span>
                   <span className="event-sub">
                     {cameraName(event.cameraId)} · {relativeTime(event.startedAt)}
@@ -198,6 +208,18 @@ export function EventReview({ events, cameras, onDeleted }: Props): JSX.Element 
                     {selected.personScore === undefined
                       ? ''
                       : ` · ${(selected.personScore * 100).toFixed(0)}% match`}
+                  </dd>
+                </>
+              )}
+              {selected.plateText && (
+                <>
+                  <dt>Plate</dt>
+                  <dd>
+                    {selected.plateName ? `${selected.plateName} · ` : ''}
+                    <span style={{ fontFamily: 'var(--mono)' }}>{selected.plateText}</span>
+                    {selected.plateScore === undefined
+                      ? ''
+                      : ` · ${(selected.plateScore * 100).toFixed(0)}% on its weakest character`}
                   </dd>
                 </>
               )}

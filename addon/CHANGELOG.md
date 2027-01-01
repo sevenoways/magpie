@@ -7,6 +7,41 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 3.3.0
+
+### Added
+
+- **Plates are kept, and can be named.** 3.2.0 read plates and sent them to
+  Home Assistant, and that was all: nothing was stored, so yesterday's plate
+  was gone and the dashboard never showed one. Both are fixed.
+
+  Events now carry the plate, so it appears as a badge on the Events tab and
+  stays in history for as long as the event does.
+
+  A new **Plates** tab lists every plate Magpie has read, with how many times
+  and how clearly, and lets you name one. Naming reaches **backwards as well
+  as forwards**: calling `12D12345` "Our car" relabels every past arrival of
+  it, because learning that all of those were your own car is the point.
+  Forgetting a plate withdraws the name everywhere, including from the
+  events — a list that goes on saying "Our car" is asserting something the
+  Plates tab no longer believes.
+
+  Once a plate is named, Home Assistant's `Last plate` sensor reads the name
+  instead of the characters, so a notification says "Our car" rather than
+  spelling out a registration. The characters always travel alongside it in
+  the attributes: a name is a claim about which car this is, and anything
+  checking that claim needs the plate it was made from.
+
+  The names live in their own file rather than only on the events, because
+  retention deletes events: naming your car and silently losing it six weeks
+  later when the last arrival aged out would be worse than not offering
+  naming at all. The gallery holds 500 plates, and a **named plate is never
+  evicted** by passing traffic.
+
+  A plate is an exact string, not a likeness. One misread character and a
+  named car reads as unknown, which is why the tab shows how often each
+  plate has been read and says so plainly before you name one.
+
 ## 3.2.0
 
 - Read the plate on the car

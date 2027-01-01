@@ -37,6 +37,7 @@ import {
 import { WarmFrames, type WarmFrame } from './warm.js';
 import { PlateReader } from './plateReader.js';
 import { betterReading, type PlateReading } from './plates.js';
+import { PlateGallery, tidyName } from './plateGallery.js';
 import { zoneVerdict } from './zones.js';
 import { capFromSettings, DEFAULT_MAX_UNKNOWN, newestFirst } from './queue.js';
 import {
@@ -328,6 +329,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
   /** Held-open readers keeping a recent frame per camera. */
   private warm?: WarmFrames;
   private plates?: PlateReader;
+  private plateNames?: PlateGallery;
   /** The best reading of each event so far, so a second look can improve it. */
   private readings = new Map<string, PlateReading>();
   /** Person events whose footage has not been written yet. */
@@ -388,7 +390,12 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       try {
         await plates.load(this.ort);
         this.plates = plates;
-        host.log.info('plate reading ready: vehicles will have their plates read');
+        this.plateNames = new PlateGallery(PlateGallery.fileIn(host.storageDir));
+        await this.plateNames.load();
+        host.log.info(
+          `plate reading ready: ${this.plateNames.named.length} plate(s) named, ` +
+            `${this.plateNames.unnamed.length} seen but not named`,
+        );
       } catch (err) {
         host.log.error(
           `plate models could not be loaded (${(err as Error).message}). ` +
@@ -793,11 +800,24 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       return false;
     }
 
+    // Recorded before it is announced, so the gallery knows about a plate
+    // the moment it is first seen — you cannot name one that was never
+    // written down, and the first sighting is usually the one worth naming.
+    const name = await this.plateNames
+      ?.seen(reading.text, reading.confidence, frame.at)
+      .catch((err: Error) => {
+        host.log.warn(`could not record plate ${reading.text}: ${err.message}`);
+        return undefined;
+      });
+
+    if (name) host.log.info(`${reading.text} is ${name}`);
+
     host.emit('plate.read', {
       cameraId: event.cameraId,
       eventId: event.id,
       text: reading.text,
       confidence: reading.confidence,
+      name,
       at: frame.at,
     });
     return true;
@@ -1281,6 +1301,62 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     });
 
     // Name one of the waiting faces, creating the person if they are new.
+    host.route('GET', '/plates', async () => ({
+      body: {
+        enabled: Boolean(this.settings.readPlates),
+        ready: Boolean(this.plates?.ready),
+        max: 500,
+        plates: (this.plateNames?.all ?? []).map((p) => ({
+          text: p.text,
+          name: p.name,
+          count: p.count,
+          bestScore: p.bestScore,
+          firstSeen: p.firstSeen,
+          lastSeen: p.lastSeen,
+        })),
+      },
+    }));
+
+    host.route('POST', '/plates/name', async (req) => {
+      const body = (req.body ?? {}) as { text?: string; name?: string };
+      if (!body.text) return { status: 400, body: { error: 'text is required' } };
+      if (!this.plateNames) return { status: 409, body: { error: 'plate reading is off' } };
+
+      // An empty name withdraws one rather than storing a blank, which is
+      // what the dashboard sends when the field is cleared.
+      const wanted = body.name === undefined || body.name.trim() === ''
+        ? undefined
+        : tidyName(body.name);
+      if (body.name && body.name.trim() !== '' && !wanted) {
+        return { status: 400, body: { error: 'a name must be 1 to 64 characters' } };
+      }
+
+      const text = body.text.toUpperCase();
+      if (!(await this.plateNames.setName(text, wanted))) {
+        return { status: 404, body: { error: 'that plate has not been seen' } };
+      }
+
+      // The events carry their own copy, so history has to hear about it.
+      host.emit('plate.named', { text, name: wanted });
+      host.log.info(wanted ? `${text} is now "${wanted}"` : `${text} is no longer named`);
+      return { body: { text, name: wanted } };
+    });
+
+    host.route('POST', '/plates/forget', async (req) => {
+      const body = (req.body ?? {}) as { text?: string };
+      if (!body.text) return { status: 400, body: { error: 'text is required' } };
+      if (!this.plateNames) return { status: 409, body: { error: 'plate reading is off' } };
+      const text = body.text.toUpperCase();
+      if (!(await this.plateNames.forget(text))) {
+        return { status: 404, body: { error: 'that plate has not been seen' } };
+      }
+      // Forgetting withdraws the name from the events too: an events list
+      // still calling it "Our car" asserts what the Plates tab no longer does.
+      host.emit('plate.named', { text, name: undefined });
+      host.log.info(`forgot plate ${text}`);
+      return { body: { text, forgotten: true } };
+    });
+
     host.route('POST', '/name', async (req) => {
       const body = (req.body ?? {}) as { faceId?: string; name?: string; personId?: string };
       if (!body.faceId || !(body.name || body.personId)) {

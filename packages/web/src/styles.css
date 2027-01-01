@@ -547,6 +547,48 @@ button:focus-visible {
   color: var(--text);
 }
 
+/* A plate is neither a zone nor a person. Given its own colour because on
+   a driveway both kinds of badge turn up on the same list, and telling "Our
+   car" from "Chinchu" at a glance is the entire point of naming them. */
+.badge-plate {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.plate-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plate-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.plate-text {
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+/* Pushed right so the buttons line up down the list however long the note is. */
+.plate-note {
+  margin-left: auto;
+  font-size: 12px;
+}
+
 .event-title {
   display: flex;
   align-items: baseline;

@@ -109,6 +109,30 @@ export class CameraManager {
       void this.saveSnapshot(eventId, cameraId, jpeg, from);
     });
 
+    bus.on('plate.read', ({ eventId, text, confidence, name }) => {
+      try {
+        store.setPlate(eventId, text, confidence, name);
+      } catch (err) {
+        log.warn(`could not record plate ${text} on ${eventId}: ${(err as Error).message}`);
+      }
+    });
+
+    // Naming a plate reaches backwards, unlike a reading. The point of
+    // naming 12D12345 is to learn that every past arrival was your own car,
+    // and an undefined name withdraws the claim everywhere it was made.
+    bus.on('plate.named', ({ text, name }) => {
+      try {
+        const touched = store.renamePlate(text, name);
+        log.info(
+          name
+            ? `${text} is now "${name}" on ${touched} event(s)`
+            : `${text} is no longer named, on ${touched} event(s)`,
+        );
+      } catch (err) {
+        log.warn(`could not rename plate ${text}: ${(err as Error).message}`);
+      }
+    });
+
     bus.on('face.recognised', ({ eventId, name, similarity }) => {
       try {
         store.setPerson(eventId, name, similarity);

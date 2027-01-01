@@ -374,15 +374,24 @@ class MqttHaPlugin implements MagpiePlugin {
   private onPlate(reading: PlateReadEvent): void {
     const attributes = {
       plate: reading.text,
+      name: reading.name ?? null,
+      known: Boolean(reading.name),
       confidence: Math.round(reading.confidence * 100),
       camera: reading.cameraId,
       event_id: reading.eventId,
       at: new Date(reading.at).toISOString(),
     };
 
+    // The name is the state where there is one, because "Our car" is what a
+    // notification should read out and what a dashboard should show. The
+    // characters never stop travelling alongside it: a name is a claim about
+    // which car this is, and an automation or a person checking that claim
+    // needs the plate it was made from.
+    const state = reading.name ?? reading.text;
+
     // Retained: a standing answer to "what was last on the drive", which
     // should still read correctly after Home Assistant restarts.
-    this.publish(`${this.prefix}/${reading.cameraId}/plate/last`, reading.text, true);
+    this.publish(`${this.prefix}/${reading.cameraId}/plate/last`, state, true);
     this.publish(
       `${this.prefix}/${reading.cameraId}/plate/attributes`,
       JSON.stringify(attributes),
