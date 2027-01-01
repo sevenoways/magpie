@@ -1,3 +1,6 @@
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+
 import {
   labelForKind,
   parseAiState,
@@ -36,7 +39,6 @@ export interface PollerOpts {
   onChange: (cameraId: string, label: string, on: boolean, at: number) => void;
   onProblem: (why: string) => void;
   onReady: (what: string) => void;
-  fetcher?: typeof fetch;
 }
 
 export class NvrPoller {
@@ -50,14 +52,62 @@ export class NvrPoller {
   constructor(private readonly opts: PollerOpts) {}
 
   private get base(): string {
-    const { host, port, https } = this.opts.auth;
-    const scheme = https ? 'https' : 'http';
+    const { host, port } = this.opts.auth;
+    const scheme = this.opts.auth.https === false ? 'http' : 'https';
     const suffix = port ? `:${port}` : '';
     return `${scheme}://${host}${suffix}/cgi-bin/api.cgi`;
   }
 
-  private get fetcher(): typeof fetch {
-    return this.opts.fetcher ?? fetch;
+  /**
+   * One request, over TLS the NVR cannot prove.
+   *
+   * A Reolink NVR redirects plain HTTP to HTTPS and presents a certificate
+   * it signed itself, so `fetch` rejects it and reports only "fetch
+   * failed" — which is how this looked for the first twenty minutes of
+   * having it. Node's own client is used instead because it can be told to
+   * accept that certificate, which `fetch` cannot without pulling in an
+   * agent library.
+   *
+   * What accepting it costs: nothing against an outsider, and no
+   * protection against somebody already able to intercept traffic on this
+   * LAN. That is the same exposure the camera passwords already have,
+   * since they cross the same network in plain RTSP every second of every
+   * day. `insecureTls: false` refuses it for anyone who has given their
+   * NVR a real certificate.
+   */
+  private send(url: string, body: string): Promise<unknown> {
+    const secure = url.startsWith('https:');
+    const call = secure ? httpsRequest : httpRequest;
+    return new Promise((resolve, reject) => {
+      const req = call(
+        url,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+          timeout: REQUEST_MS,
+          ...(secure && this.opts.auth.insecureTls !== false ? { rejectUnauthorized: false } : {}),
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              reject(new Error(`HTTP ${status}${status === 302 ? ' (redirected; is this the right scheme?)' : ''}`));
+              return;
+            }
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            } catch (err) {
+              reject(new Error(`unreadable reply: ${(err as Error).message}`));
+            }
+          });
+        },
+      );
+      req.on('timeout', () => req.destroy(new Error('timed out')));
+      req.on('error', reject);
+      req.end(body);
+    });
   }
 
   /**
@@ -72,20 +122,7 @@ export class NvrPoller {
     const query = new URLSearchParams({ cmd });
     if (withToken && this.token) query.set('token', this.token.token);
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_MS);
-    try {
-      const response = await this.fetcher(`${this.base}?${query.toString()}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.json();
-    } finally {
-      clearTimeout(timer);
-    }
+    return await this.send(`${this.base}?${query.toString()}`, JSON.stringify(body));
   }
 
   private async ensureToken(): Promise<void> {

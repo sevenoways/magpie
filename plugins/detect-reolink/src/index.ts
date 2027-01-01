@@ -51,6 +51,10 @@ interface Settings {
   pollNvr?: boolean;
   /** How often to ask, in milliseconds. */
   pollMs?: number;
+  /** Set false if your NVR serves its API over plain HTTP. */
+  nvrHttps?: boolean;
+  /** Set false if you have given your NVR a certificate that verifies. */
+  nvrInsecureTls?: boolean;
   /** Override only for testing against a Home Assistant outside the add-on. */
   url?: string;
   token?: string;
@@ -173,7 +177,7 @@ export class DetectReolinkPlugin implements MagpiePlugin {
     }
 
     this.poller = new NvrPoller({
-      auth,
+      auth: { ...auth, https: this.settings.nvrHttps, insecureTls: this.settings.nvrInsecureTls },
       targets,
       pollMs: this.settings.pollMs,
       onReady: (what) => host.log.info(what),

@@ -7,6 +7,27 @@ taking an update.
 Entries before 1.2.0 were written back from the commit history rather than
 at the time.
 
+## 2.14.1
+
+### Fixed
+
+- Polling the NVR actually reaches it. 2.14.0 spoke plain HTTP, and a
+  Reolink NVR redirects that to HTTPS and then presents a certificate it
+  signed itself — so every request failed, and `fetch` reported only
+  `fetch failed`, which says nothing about which of the several possible
+  causes it was.
+
+  Magpie now speaks HTTPS and accepts the NVR's own certificate. What that
+  costs: nothing against an outsider, and no protection against somebody
+  already able to intercept traffic on your own network — which is the
+  same exposure your camera passwords already have, since they cross it in
+  plain RTSP every second. Set
+  `plugins["detect-reolink"].nvrInsecureTls: false` to refuse it if you
+  have given your NVR a certificate that verifies, or
+  `nvrHttps: false` if yours serves the API over plain HTTP.
+
+- A redirect now says so rather than being reported as a generic failure.
+
 ## 2.14.0
 
 - Ask the NVR ourselves rather than wait to be told

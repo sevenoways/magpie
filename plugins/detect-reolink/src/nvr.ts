@@ -21,7 +21,10 @@ export interface NvrAuth {
   port?: number;
   username: string;
   password: string;
+  /** Defaults to true: a Reolink NVR redirects plain HTTP to HTTPS. */
   https?: boolean;
+  /** Defaults to true: the certificate it presents is its own. */
+  insecureTls?: boolean;
 }
 
 /** One channel of the NVR, and the camera it belongs to. */
