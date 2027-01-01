@@ -31,6 +31,8 @@ import {
   unletterbox,
   LOCATE_WIDTH,
   LOCATE_HEIGHT,
+  tilesFor,
+  unTile,
 } from './locate.js';
 import { WarmFrames, type WarmFrame } from './warm.js';
 import { zoneVerdict } from './zones.js';
@@ -486,27 +488,51 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     const floor = this.settings.locateMinScore ?? DEFAULT_LOCATE_SCORE;
     const placed: Placement[] = [];
     let looked = 0;
+    // For the log: frame scarcity and frame *resolution* are different
+    // problems with the same symptom, and the line could not tell them
+    // apart until it said how the frame had been cut up.
+    let slices = 1;
 
     for (const frame of frames) {
       const size = jpegSize(frame.jpeg);
       if (!size) continue;
       looked += 1;
 
-      const rgb = await toRgb({ ffmpegPath: host.config.ffmpegPath, jpeg: frame.jpeg });
-      const results = await detector.detect({
-        rgb,
-        width: LOCATE_WIDTH,
-        height: LOCATE_HEIGHT,
-        labels: [label],
-      });
+      // Sliced, where the frame is too wide to survive being squeezed into
+      // the detector's square. A near-square frame yields one full-frame
+      // tile, so this is the old single pass for cameras that never needed
+      // it, and three passes for the panoramic one that did.
+      const tiles = tilesFor(size.width, size.height);
+      slices = tiles.length;
+      let found: { box: BoundingBox; score: number } | undefined;
 
-      const found = bestFor(results, label, floor);
-      if (found) {
-        placed.push({
-          box: unletterbox(found.box, size.width, size.height),
-          frame,
-          score: found.score,
+      for (const tile of tiles) {
+        const whole = tiles.length === 1;
+        const rgb = await toRgb({
+          ffmpegPath: host.config.ffmpegPath,
+          jpeg: frame.jpeg,
+          tile: whole ? undefined : tile,
         });
+        const results = await detector.detect({
+          rgb,
+          width: LOCATE_WIDTH,
+          height: LOCATE_HEIGHT,
+          labels: [label],
+        });
+
+        const hit = bestFor(results, label, floor);
+        if (!hit) continue;
+        // Back to the whole frame's coordinates before anything compares
+        // two sightings: a box from the third slice means nothing next to
+        // one from the first until both are in the same space.
+        const box = whole
+          ? unletterbox(hit.box, size.width, size.height)
+          : unTile(hit.box, tile, size.width, size.height);
+        if (!found || hit.score > found.score) found = { box, score: hit.score };
+      }
+
+      if (found) {
+        placed.push({ box: found.box, frame, score: found.score });
       }
       // No point paying for more frames once enough are clearly right.
       //
@@ -526,7 +552,8 @@ class FaceRecognitionPlugin implements MagpiePlugin {
       // tell them apart afterwards.
       host.log.debug(
         `looked at ${looked} held frame(s) for ${event.cameraId} ` +
-          `${spanOf(frames, event.startedAt)} and found no ${label} above ${floor}`,
+          `${spanOf(frames, event.startedAt)} in ${slices} slice(s) each ` +
+          `and found no ${label} above ${floor}`,
       );
       return [];
     }
@@ -535,7 +562,7 @@ class FaceRecognitionPlugin implements MagpiePlugin {
     host.log.info(
       `placed the ${label} on ${event.cameraId} at ${Math.round(best.score * 100)}%, ` +
         `on the frame ${gap >= 0 ? '+' : ''}${gap}s from the event ` +
-        `(of ${looked} looked at, ${placed.length} with somebody in)`,
+        `(of ${looked} looked at in ${slices} slice(s) each, ${placed.length} with somebody in)`,
     );
     return placed.slice(0, LOCATE_TRIES);
   }

@@ -16,6 +16,8 @@ import {
   jpegSize,
   letterbox,
   unletterbox,
+  tilesFor,
+  unTile,
 } from '../plugins/recognise-faces/dist/locate.js';
 
 test('a mapping becomes links, with the label read off the entity', () => {
@@ -231,4 +233,87 @@ test('a result for a ping id is not mistaken for the subscription', () => {
     step({ id: 9, type: 'result', success: false, error: { message: 'no' } }, opts),
     { ignore: true },
   );
+});
+
+// Tiling: the geometry that decides whether a crop lands on a person or on
+// empty tarmac. Every one of these is a way it can be silently wrong.
+
+test('a near-square frame is not sliced at all', () => {
+  // Below the aspect threshold the letterbox wastes little, so slicing
+  // would buy a second detector run and almost no resolution.
+  const tiles = tilesFor(1280, 1024);
+  assert.equal(tiles.length, 1);
+  assert.deepEqual(tiles[0], { x: 0, y: 0, width: 1280, height: 1024 });
+});
+
+test('an ordinary widescreen frame is sliced too', () => {
+  // 16:9 is past the threshold on purpose. Whole, a 1920x1080 frame scales
+  // by a third; in two square slices it scales by nearly two thirds, and
+  // missing somebody is a worse outcome than one more detector run.
+  const tiles = tilesFor(1920, 1080);
+  assert.equal(tiles.length, 2);
+  assert.equal(tiles[0].x, 0);
+  assert.equal(tiles[1].x + tiles[1].width, 1920);
+});
+
+test('a panoramic frame is sliced into overlapping squares', () => {
+  const tiles = tilesFor(5120, 1920);
+  assert.ok(tiles.length >= 3, `sliced into ${tiles.length}`);
+  for (const tile of tiles) {
+    assert.equal(tile.height, 1920, 'slices are full height');
+    assert.equal(tile.width, 1920, 'slices are square');
+    assert.ok(tile.x >= 0, `slice starts at ${tile.x}`);
+    assert.ok(tile.x + tile.width <= 5120, `slice ends at ${tile.x + tile.width}`);
+  }
+  // The whole width is covered, with no gap between neighbours.
+  assert.equal(tiles[0].x, 0);
+  assert.equal(tiles.at(-1).x + tiles.at(-1).width, 5120);
+  for (let i = 1; i < tiles.length; i += 1) {
+    const overlap = tiles[i - 1].x + tiles[i - 1].width - tiles[i].x;
+    assert.ok(overlap > 0, `slices ${i - 1} and ${i} leave a gap of ${-overlap}px`);
+  }
+});
+
+test('slicing wins back the resolution the letterbox was throwing away', () => {
+  // The point of the whole exercise, as a number. A person 300px tall in a
+  // 5120x1920 frame is 37px to the detector whole, and 100px sliced.
+  const whole = 640 / 5120;
+  const sliced = 640 / tilesFor(5120, 1920)[0].width;
+  assert.ok(sliced > whole * 2, `sliced scale ${sliced} vs whole ${whole}`);
+});
+
+test('a box found in the last slice maps to the right of the frame', () => {
+  // The classic way this goes wrong: the slice offset is dropped and every
+  // person found on the right of a panorama is cropped from the left.
+  const tiles = tilesFor(5120, 1920);
+  const last = tiles.at(-1);
+  const middle = { x: 0.5, y: 0.25, width: 0.1, height: 0.5 };
+  const back = unTile(middle, last, 5120, 1920);
+  const expected = (last.x + 0.5 * last.width) / 5120;
+  assert.ok(Math.abs(back.x - expected) < 1e-9, `${back.x} should be ${expected}`);
+  assert.ok(back.x > 0.5, 'a box in the last slice belongs in the right half');
+});
+
+test('a box in the first slice is where it always was', () => {
+  const first = tilesFor(5120, 1920)[0];
+  const back = unTile({ x: 0.25, y: 0, width: 0.1, height: 0.5 }, first, 5120, 1920);
+  assert.ok(Math.abs(back.x - (0.25 * 1920) / 5120) < 1e-9);
+});
+
+test('a box running off a slice is clamped to the frame', () => {
+  const last = tilesFor(5120, 1920).at(-1);
+  const back = unTile({ x: 0.9, y: 0.9, width: 0.5, height: 0.5 }, last, 5120, 1920);
+  assert.ok(back.x + back.width <= 1 + 1e-9, 'box stays inside the frame');
+  assert.ok(back.y + back.height <= 1 + 1e-9);
+});
+
+test('a frame too wide to cover is still sliced rather than given up on', () => {
+  const tiles = tilesFor(8000, 1000);
+  assert.ok(tiles.length > 1, 'an extreme panorama is still sliced');
+  assert.equal(tiles[0].x, 0);
+  assert.equal(tiles.at(-1).x + tiles.at(-1).width, 8000);
+});
+
+test('a frame with no size is handled rather than divided by zero', () => {
+  assert.deepEqual(tilesFor(0, 0), [{ x: 0, y: 0, width: 0, height: 0 }]);
 });

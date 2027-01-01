@@ -18,14 +18,122 @@ import type { BoundingBox, ObjectDetectionResult } from '@magpie/sdk';
 export const LOCATE_WIDTH = 640;
 export const LOCATE_HEIGHT = 640;
 
-export function decodeArgs(width: number, height: number): string[] {
+/** A rectangle of the source frame, in source pixels. */
+export interface Tile {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * How wide a frame has to be, relative to its height, before it is worth
+ * slicing. Below this the letterbox wastes little and one pass is cheaper.
+ */
+const TILE_ASPECT = 1.4;
+
+/** The most slices one frame may be cut into. Each costs a detector run. */
+const MAX_TILES = 4;
+
+/** The least two neighbouring slices must share, as a fraction of a slice. */
+const MIN_OVERLAP = 0.15;
+
+/**
+ * How to cut a frame up so the detector can see the people in it.
+ *
+ * The whole reason this exists: a 5120x1920 frame letterboxed into 640x640
+ * is scaled by one eighth, and the wide aspect spends most of the square on
+ * grey padding. Somebody filling 300 pixels of the real frame arrives at the
+ * model 37 pixels tall, and YOLO is unreliable below about forty and blind
+ * below thirty. On 1 January 2027 three separate walks across the backyard
+ * were each reported by the camera, searched across six good frames, and
+ * produced `found no person above 0.5` — not because the frames were wrong
+ * but because the person in them was too small to survive the scaling.
+ *
+ * Square-ish slices, because a square slice of a 1920-tall frame scales by a
+ * third rather than an eighth, and because the padding then costs nothing.
+ * Overlapping, because a person standing on a seam must be whole in at least
+ * one slice; the merge keeps the better of the two sightings.
+ *
+ * A frame that is already near square gets a single full-frame tile, so
+ * nothing changes for cameras that never had this problem.
+ */
+export function tilesFor(sourceWidth: number, sourceHeight: number): Tile[] {
+  const whole: Tile = { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
+  if (sourceWidth <= 0 || sourceHeight <= 0) return [whole];
+
+  const aspect = sourceWidth / sourceHeight;
+  if (aspect < TILE_ASPECT) return [whole];
+
+  // The fewest square slices that still overlap enough to catch somebody on
+  // a seam. More slices means more overlap and more detector runs.
+  const side = sourceHeight;
+  for (let count = Math.ceil(aspect); count <= MAX_TILES; count += 1) {
+    if (count < 2) continue;
+    const stride = (sourceWidth - side) / (count - 1);
+    const overlap = (side - stride) / side;
+    if (overlap >= MIN_OVERLAP) {
+      return Array.from({ length: count }, (_, i) => ({
+        x: Math.round(i * stride),
+        y: 0,
+        width: side,
+        height: side,
+      }));
+    }
+  }
+
+  // Too wide to cover at this height within the cap. Spread the cap evenly
+  // and accept the thinner overlap: slices are still far better than one.
+  const stride = (sourceWidth - side) / (MAX_TILES - 1);
+  return Array.from({ length: MAX_TILES }, (_, i) => ({
+    x: Math.round(i * stride),
+    y: 0,
+    width: side,
+    height: side,
+  }));
+}
+
+/**
+ * Put a box found inside one slice back where it belongs in the frame.
+ *
+ * Two steps, and getting either wrong puts a crop on empty tarmac: undo the
+ * slice's own letterbox, then shift by where the slice sat.
+ */
+export function unTile(
+  box: BoundingBox,
+  tile: Tile,
+  sourceWidth: number,
+  sourceHeight: number,
+  width = LOCATE_WIDTH,
+  height = LOCATE_HEIGHT,
+): BoundingBox {
+  const inTile = unletterbox(box, tile.width, tile.height, width, height);
+  const x = (tile.x + inTile.x * tile.width) / sourceWidth;
+  const y = (tile.y + inTile.y * tile.height) / sourceHeight;
+  const w = (inTile.width * tile.width) / sourceWidth;
+  const h = (inTile.height * tile.height) / sourceHeight;
+
+  const left = Math.min(Math.max(x, 0), 1);
+  const top = Math.min(Math.max(y, 0), 1);
+  return {
+    x: left,
+    y: top,
+    width: Math.min(w, 1 - left),
+    height: Math.min(h, 1 - top),
+  };
+}
+
+export function decodeArgs(width: number, height: number, tile?: Tile): string[] {
+  // Cropped first where a slice was asked for, so the scale below works on
+  // the slice rather than on the whole frame.
+  const crop = tile ? `crop=${tile.width}:${tile.height}:${tile.x}:${tile.y},` : '';
   return [
     '-hide_banner', '-loglevel', 'error',
     '-f', 'image2pipe', '-i', 'pipe:0',
     // Letterboxed rather than squashed: the detector was trained on people
     // the shape people are, and a 5120x1920 frame crushed into a square makes
     // everybody short and wide.
-    '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+    '-vf', crop + `scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
     '-pix_fmt', 'rgb24',
     '-f', 'rawvideo',
@@ -112,12 +220,13 @@ export function toRgb(opts: {
   width?: number;
   height?: number;
   timeoutMs?: number;
+  tile?: Tile;
 }): Promise<Buffer> {
   const width = opts.width ?? LOCATE_WIDTH;
   const height = opts.height ?? LOCATE_HEIGHT;
 
   return new Promise((resolve, reject) => {
-    const child = spawn(opts.ffmpegPath, decodeArgs(width, height));
+    const child = spawn(opts.ffmpegPath, decodeArgs(width, height, opts.tile));
     const chunks: Buffer[] = [];
     let errors = '';
     let settled = false;
